@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useStore } from '@/store';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api';
-import { cn, priorityColors } from '@/lib/utils';
+import { cn, priorityColors, timeAgo } from '@/lib/utils';
 import { isManager } from '@/lib/permissions';
 import DotLoader from '@/components/ui/DotLoader';
 import {
@@ -15,8 +15,177 @@ import {
 } from 'recharts';
 import {
   Layers, Loader2, CheckCircle2, Send, Hourglass, AlertTriangle, ChevronDown, ChevronRight, Calendar, BarChart3,
-  Users, X, GitCompare,
+  Users, X, GitCompare, LayoutGrid, Check, PieChart as PieChartIcon, TrendingUp, RefreshCw, Maximize2,
 } from 'lucide-react';
+
+/** Every card on the PERSONAL dashboard (not the queue dashboard), each
+ * already backed by real computed data -- "Add gadget" here just means
+ * toggling which of these already-real widgets are visible, not inventing
+ * new ones with nothing behind them. Order here is the fixed render order;
+ * this scope deliberately has no drag-to-reorder/resize (by explicit
+ * request -- see the "Add/remove from a fixed widget set" decision). */
+// icon/color pairs match the exact icon+color each widget already renders
+// with on the dashboard itself (StatTile/Card), so the picker's logo tells
+// you exactly what you're about to see, not a generic placeholder.
+const DASHBOARD_WIDGETS = [
+  { id: 'myOpenTickets', label: 'My Open Tickets', group: 'Stats', description: 'Count of tickets currently assigned to you that are not yet closed.', icon: Layers, iconClass: 'text-blue-600 bg-blue-50' },
+  { id: 'inProgress', label: 'In Progress (With Me)', group: 'Stats', description: 'Your assigned tickets currently in an in-progress status.', icon: Loader2, iconClass: 'text-purple-600 bg-purple-50' },
+  { id: 'waitingOrOnHold', label: 'Waiting / On Hold', group: 'Stats', description: 'Your assigned tickets sitting in a waiting or on-hold status.', icon: Hourglass, iconClass: 'text-orange-600 bg-orange-50' },
+  { id: 'resolvedByMe', label: 'Resolved by Me', group: 'Stats', description: 'Tickets assigned to you that you have resolved.', icon: CheckCircle2, iconClass: 'text-green-600 bg-green-50' },
+  { id: 'reportedByMe', label: 'Reported by Me', group: 'Stats', description: 'Tickets you raised, regardless of who they are assigned to.', icon: Send, iconClass: 'text-teal-600 bg-teal-50' },
+  { id: 'slaRunning', label: 'SLA Running (With Me)', group: 'Stats', description: 'Your tickets with an active SLA clock that has not breached.', icon: Hourglass, iconClass: 'text-indigo-600 bg-indigo-50' },
+  { id: 'slaBreachingSoon', label: 'SLA Breaching Soon', group: 'Stats', description: 'Your tickets approaching their SLA deadline.', icon: AlertTriangle, iconClass: 'text-red-600 bg-red-50' },
+  { id: 'byStatus', label: 'My Tickets by Status', group: 'Ticket Breakdown', description: 'Donut chart of your tickets split by their current status.', icon: PieChartIcon, iconClass: 'text-blue-600 bg-blue-50' },
+  { id: 'byPriority', label: 'My Tickets by Priority', group: 'Ticket Breakdown', description: 'Donut chart of your tickets split by priority.', icon: PieChartIcon, iconClass: 'text-purple-600 bg-purple-50' },
+  { id: 'slaStatus', label: 'SLA Status (My Tickets)', group: 'Ticket Breakdown', description: 'Your tickets split by within-SLA, near-breach, breaching-soon, and breached.', icon: PieChartIcon, iconClass: 'text-amber-600 bg-amber-50' },
+  { id: 'slaCompliance', label: 'SLA Compliance (My Tickets)', group: 'Ticket Breakdown', description: 'Your overall SLA compliance percentage.', icon: PieChartIcon, iconClass: 'text-green-600 bg-green-50' },
+  { id: 'movedByMe', label: 'Tickets Moved to Other Departments (By Me)', group: 'Activity & Trends', description: 'Bar chart of tickets you handed off to other departments.', icon: BarChart3, iconClass: 'text-blue-600 bg-blue-50' },
+  { id: 'receivedByMe', label: 'Tickets Received from Other Departments', group: 'Activity & Trends', description: 'Bar chart of tickets handed to you from other departments.', icon: BarChart3, iconClass: 'text-purple-600 bg-purple-50' },
+  { id: 'bySourceDept', label: 'My Current Tickets by Source Department', group: 'Activity & Trends', description: 'Your current tickets grouped by which department they originated from.', icon: BarChart3, iconClass: 'text-teal-600 bg-teal-50' },
+  { id: 'journey', label: 'My Ticket Journey', group: 'Activity & Trends', description: 'Per-ticket progress stages: created, in progress, waiting, completed.', icon: TrendingUp, iconClass: 'text-amber-600 bg-amber-50' },
+] as const;
+type WidgetId = (typeof DASHBOARD_WIDGETS)[number]['id'];
+const ALL_WIDGET_IDS: WidgetId[] = DASHBOARD_WIDGETS.map((w) => w.id);
+
+/** Per-user (localStorage, not a server round-trip -- purely a personal
+ * display preference, same tier as "Viewed" recent items elsewhere in the
+ * app) set of which widgets are currently visible. Defaults to every widget
+ * on, so anyone who's never touched this panel sees exactly the dashboard
+ * that existed before this feature -- pixel-identical, nothing opted out by
+ * default. */
+function useDashboardWidgetPrefs(userId?: string) {
+  const [enabled, setEnabled] = useState<Set<WidgetId>>(new Set(ALL_WIDGET_IDS));
+  const storageKey = userId ? `dashboardWidgets:${userId}` : null;
+
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const saved: string[] = JSON.parse(raw);
+        setEnabled(new Set(saved.filter((id) => (ALL_WIDGET_IDS as string[]).includes(id)) as WidgetId[]));
+      }
+    } catch { /* corrupt/blocked storage -- fall back to all-on */ }
+  }, [storageKey]);
+
+  const toggle = (id: WidgetId) => {
+    setEnabled((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      if (storageKey) {
+        try { localStorage.setItem(storageKey, JSON.stringify(Array.from(next))); } catch { /* ignore */ }
+      }
+      return next;
+    });
+  };
+
+  return { enabled, toggle };
+}
+
+/** "Add a Gadget" picker -- deliberately modeled on Jira's own dashboard-
+ * editing panel (right-side slide-over, search box, one row per gadget with
+ * its own description and an Add/Added button) rather than a plain
+ * dropdown, by explicit request ("I need view same like Jira"). Still the
+ * same fixed widget set underneath -- no drag/resize/reorder, just a UI that
+ * reads the way Jira's gadget picker does. */
+function WidgetPicker({ enabled, onToggle }: { enabled: Set<WidgetId>; onToggle: (id: WidgetId) => void }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const groups = Array.from(new Set(DASHBOARD_WIDGETS.map((w) => w.group)));
+  const q = query.trim().toLowerCase();
+  const matches = (w: (typeof DASHBOARD_WIDGETS)[number]) =>
+    !q || w.label.toLowerCase().includes(q) || w.description.toLowerCase().includes(q) || w.group.toLowerCase().includes(q);
+
+  return (
+    <>
+      <button
+        onClick={() => setOpen(true)}
+        className="flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-[13px] font-medium text-gray-600 transition-colors hover:bg-gray-50"
+      >
+        <LayoutGrid size={14} /> Add gadget
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40 bg-black/30" onClick={() => setOpen(false)} />
+          <div className="fixed right-0 top-0 z-50 flex h-full w-[420px] max-w-[92vw] flex-col border-l border-gray-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
+              <h2 className="text-[15px] font-semibold text-gray-900">Add a Gadget</h2>
+              <div className="flex items-center gap-3">
+                {/* Doesn't change the default for anyone else -- purely this
+                    user's own localStorage prefs, same as every other toggle
+                    here -- lets someone start from a blank dashboard and add
+                    gadgets back one at a time, Jira-style, without affecting
+                    what any other user sees. */}
+                <button
+                  onClick={() => ALL_WIDGET_IDS.forEach((id) => { if (enabled.has(id)) onToggle(id); })}
+                  className="text-[12px] font-medium text-gray-400 hover:text-red-600"
+                >
+                  Remove all
+                </button>
+                <button onClick={() => setOpen(false)} className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="border-b border-gray-100 px-5 py-3">
+              <input
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search gadgets…"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-[13px] text-gray-700 outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 py-3">
+              {groups.map((group) => {
+                const items = DASHBOARD_WIDGETS.filter((w) => w.group === group && matches(w));
+                if (!items.length) return null;
+                return (
+                  <div key={group} className="mb-5 last:mb-0">
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400">{group}</p>
+                    <div className="space-y-2">
+                      {items.map((w) => {
+                        const isOn = enabled.has(w.id);
+                        const Icon = w.icon;
+                        return (
+                          <div key={w.id} className="flex items-start gap-3 rounded-lg border border-gray-200 p-3">
+                            <div className={cn('flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg', w.iconClass)}>
+                              <Icon size={16} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13px] font-medium text-gray-800">{w.label}</p>
+                              <p className="mt-0.5 text-[11.5px] leading-snug text-gray-500">{w.description}</p>
+                            </div>
+                            <button
+                              onClick={() => onToggle(w.id)}
+                              className={cn(
+                                'flex flex-shrink-0 items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors',
+                                isOn
+                                  ? 'border-green-200 bg-green-50 text-green-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700'
+                                  : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100',
+                              )}
+                            >
+                              {isOn ? <><Check size={12} /> Added</> : 'Add'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {groups.every((group) => !DASHBOARD_WIDGETS.some((w) => w.group === group && matches(w))) && (
+                <p className="py-10 text-center text-[12.5px] text-gray-400">No gadgets match &quot;{query}&quot;.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
 
 // 'total' is the default -- shows every member's all-time numbers with no
 // date filter applied at all, so the table has something meaningful to show
@@ -144,16 +313,67 @@ function Donut({
   );
 }
 
-/* ─── card shell ─── */
-function Card({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-      <div className="mb-3">
-        <h3 title={title} className="line-clamp-2 break-normal text-[13px] font-semibold leading-snug text-gray-800">{title}</h3>
-        {subtitle && <p className="mt-0.5 text-[10.5px] text-gray-400">{subtitle}</p>}
+/* ─── card shell ─── onRefresh/lastSyncedAt are optional, Jira-tile-style
+ * chrome: a refresh button that re-fetches the real dashboard data
+ * (there's one combined endpoint behind every card here, so "refresh this
+ * card" really does refresh all of them -- same honest behavior, not a fake
+ * per-card spinner) and a fullscreen view. Omitted entirely on
+ * QueueDashboardView's cards further up this file -- unchanged there. */
+function Card({ title, subtitle, children, onRefresh, lastSyncedAt }: {
+  title: string; subtitle?: string; children: React.ReactNode;
+  onRefresh?: () => Promise<any>; lastSyncedAt?: number | null;
+}) {
+  const [fullscreen, setFullscreen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (!onRefresh || refreshing) return;
+    setRefreshing(true);
+    try { await onRefresh(); } finally { setRefreshing(false); }
+  };
+
+  const body = (
+    <>
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 title={title} className="line-clamp-2 break-normal text-[13px] font-semibold leading-snug text-gray-800">{title}</h3>
+          {subtitle && <p className="mt-0.5 text-[10.5px] text-gray-400">{subtitle}</p>}
+        </div>
+        <div className="flex flex-shrink-0 items-center gap-0.5 text-gray-400">
+          {onRefresh && (
+            <button onClick={handleRefresh} title="Refresh" className="rounded p-1 hover:bg-gray-100 hover:text-gray-600">
+              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          )}
+          <button onClick={() => setFullscreen(true)} title="View fullscreen" className="rounded p-1 hover:bg-gray-100 hover:text-gray-600">
+            <Maximize2 size={13} />
+          </button>
+        </div>
       </div>
       <div className="flex flex-1 items-center">{children}</div>
-    </div>
+      {lastSyncedAt != null && (
+        <p className="mt-2 border-t border-gray-100 pt-2 text-[10px] text-gray-400">
+          Last refreshed {timeAgo(new Date(lastSyncedAt).toISOString())}
+        </p>
+      )}
+    </>
+  );
+
+  return (
+    <>
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">{body}</div>
+      {fullscreen && (
+        <>
+          <div className="fixed inset-0 z-40 bg-black/40" onClick={() => setFullscreen(false)} />
+          <div className="fixed inset-6 z-50 flex flex-col overflow-auto rounded-xl bg-white p-6 shadow-2xl sm:inset-12">
+            <button onClick={() => setFullscreen(false)} className="absolute right-4 top-4 rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+              <X size={18} />
+            </button>
+            {body}
+          </div>
+        </>
+      )}
+    </>
   );
 }
 
@@ -730,6 +950,7 @@ export default function MyDashboardPage() {
   // QueueDashboardView's SyncIndicator can show it's really still syncing,
   // not a static label.
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const { enabled: enabledWidgets, toggle: toggleWidget } = useDashboardWidgetPrefs(user?.id);
 
   // Admin-only: group users by their custom-queue membership across EVERY
   // queue in every space (not just Migration/Dev), instead of one
@@ -778,39 +999,45 @@ export default function MyDashboardPage() {
     })();
   }, [canViewAllQueues, canViewMigrationOnly]);
 
+  // Lifted out of the effect below (as a stable, re-invokable function) so a
+  // card's own Refresh button can trigger the exact same real reload instead
+  // of a fake per-card spinner -- there's one combined endpoint behind every
+  // card on this page, so refreshing any one of them really does refresh all
+  // of them. loadSeqRef replaces the old per-effect `cancelled` flag with an
+  // equivalent guard that also covers manual refresh calls: a response only
+  // gets applied if no newer load (effect-triggered OR manual) started
+  // after it, so switching queue/user/date-range mid-refresh can't let a
+  // stale response clobber newer data.
+  const loadSeqRef = useRef(0);
+  const load = useCallback((isPoll: boolean) => {
+    const seq = ++loadSeqRef.current;
+    if (!isPoll) setLoading(true);
+    const to = new Date();
+    // 'total' sends the widest possible `from` instead of omitting the
+    // param -- the backend already treats a missing/absent from as "last 7
+    // days" (its own default), so leaving it out here would silently give
+    // "Total" the exact same window as "Last 7 Days" instead of everything.
+    const from = dateRangeKey === 'total'
+      ? new Date(0)
+      : dateRangeKey === 'today'
+      ? new Date(to.getFullYear(), to.getMonth(), to.getDate())
+      : new Date(to.getTime() - (dateRangeKey === '30d' ? 30 : 7) * 86_400_000);
+    return api.getMyDashboard({
+      // Mutually exclusive: a queue-dashboard view takes over the whole
+      // request when set, exactly like userId does for one person — never
+      // both at once (viewedUserId is always cleared whenever
+      // viewedQueueDept is set, and vice versa, see the handlers below).
+      ...(viewedQueueDept ? { viewedQueue: viewedQueueDept } : viewedUserId ? { userId: viewedUserId } : {}),
+      from: from.toISOString(),
+      to: to.toISOString(),
+    })
+      .then((d: any) => { if (loadSeqRef.current === seq) { setData(d); setLastSyncedAt(Date.now()); } })
+      .catch(() => {})
+      .finally(() => { if (loadSeqRef.current === seq && !isPoll) setLoading(false); });
+  }, [viewedUserId, viewedQueueDept, dateRangeKey]);
+
   useEffect(() => {
-    let cancelled = false;
     let intervalId: ReturnType<typeof setInterval> | null = null;
-
-    // isPoll=true is a silent background refresh (no loading spinner, and it
-    // stamps lastSyncedAt so the queue dashboard's SyncIndicator can reflect
-    // it) — isPoll=false is the normal "view/range/user changed" load.
-    const load = (isPoll: boolean) => {
-      if (!isPoll) setLoading(true);
-      const to = new Date();
-      // 'total' sends the widest possible `from` instead of omitting the
-      // param -- the backend already treats a missing/absent from as "last 7
-      // days" (its own default), so leaving it out here would silently give
-      // "Total" the exact same window as "Last 7 Days" instead of everything.
-      const from = dateRangeKey === 'total'
-        ? new Date(0)
-        : dateRangeKey === 'today'
-        ? new Date(to.getFullYear(), to.getMonth(), to.getDate())
-        : new Date(to.getTime() - (dateRangeKey === '30d' ? 30 : 7) * 86_400_000);
-      return api.getMyDashboard({
-        // Mutually exclusive: a queue-dashboard view takes over the whole
-        // request when set, exactly like userId does for one person — never
-        // both at once (viewedUserId is always cleared whenever
-        // viewedQueueDept is set, and vice versa, see the handlers below).
-        ...(viewedQueueDept ? { viewedQueue: viewedQueueDept } : viewedUserId ? { userId: viewedUserId } : {}),
-        from: from.toISOString(),
-        to: to.toISOString(),
-      })
-        .then((d: any) => { if (!cancelled) { setData(d); setLastSyncedAt(Date.now()); } })
-        .catch(() => {})
-        .finally(() => { if (!cancelled && !isPoll) setLoading(false); });
-    };
-
     load(false);
     // Live sync: only while an actual queue dashboard is being viewed (the
     // personal dashboard never polls). One interval per effect run, always
@@ -823,8 +1050,8 @@ export default function MyDashboardPage() {
     } else {
       setLastSyncedAt(null);
     }
-    return () => { cancelled = true; if (intervalId) clearInterval(intervalId); };
-  }, [viewedUserId, viewedQueueDept, dateRangeKey]);
+    return () => { if (intervalId) clearInterval(intervalId); };
+  }, [load, viewedQueueDept]);
 
   if (loading || !data) {
     // py-24 was just top/bottom padding on a small inline element — it sat
@@ -929,6 +1156,7 @@ export default function MyDashboardPage() {
         </div>
 
         <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
+          {!queueDashboard && <WidgetPicker enabled={enabledWidgets} onToggle={toggleWidget} />}
           <DateRangeSelect value={dateRangeKey} onChange={setDateRangeKey} />
           {/* Unified two-step picker, by explicit request -- replaces the old
               "My Dashboard / Migration Queue Dashboard / Dev Queue
@@ -1011,56 +1239,61 @@ export default function MyDashboardPage() {
           never show at once, see QueueDashboardView above for that one). */}
       {!queueDashboard && (
       <>
-      {/* Top stat row */}
+      {/* Top stat row -- each tile only renders if its widget is enabled;
+          the whole row collapses if every stat tile was removed. */}
+      {ALL_WIDGET_IDS.filter((id) => DASHBOARD_WIDGETS.find((w) => w.id === id)?.group === 'Stats' && enabledWidgets.has(id)).length > 0 && (
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
-        <StatTile
+        {enabledWidgets.has('myOpenTickets') && <StatTile
           label="My Open Tickets" value={cards.myOpenTickets || 0}
           icon={<Layers size={17} className="text-blue-600" />} iconClass="bg-blue-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.myOpenTickets || []).join(',') })}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('inProgress') && <StatTile
           label="In Progress (With Me)" value={cards.inProgress || 0}
           icon={<Loader2 size={17} className="text-purple-600" />} iconClass="bg-purple-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.inProgress || []).join(',') })}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('waitingOrOnHold') && <StatTile
           label="Waiting / On Hold" value={cards.waitingOrOnHold || 0}
           icon={<Hourglass size={17} className="text-orange-600" />} iconClass="bg-orange-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.waitingOrOnHold || []).join(',') })}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('resolvedByMe') && <StatTile
           label="Resolved by Me" value={cards.resolvedByMe || 0}
           icon={<CheckCircle2 size={17} className="text-green-600" />} iconClass="bg-green-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.resolvedByMe || []).join(',') })}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('reportedByMe') && <StatTile
           label="Reported by Me" value={cards.reportedByMe || 0}
           icon={<Send size={17} className="text-teal-600" />} iconClass="bg-teal-50"
           href={filtersHref({ reporter: targetUserId })}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('slaRunning') && <StatTile
           label="SLA Running (With Me)" value={cards.slaRunning || 0}
           icon={<Hourglass size={17} className="text-indigo-600" />} iconClass="bg-indigo-50"
           href={slaNotBreachedHref}
-        />
-        <StatTile
+        />}
+        {enabledWidgets.has('slaBreachingSoon') && <StatTile
           label="SLA Breaching Soon" value={cards.slaBreachingSoon || 0}
           icon={<AlertTriangle size={17} className="text-red-600" />} iconClass="bg-red-50"
           href={slaNotBreachedHref}
-        />
+        />}
       </div>
+      )}
 
-      {/* Donut row */}
+      {/* Donut row -- whole Section collapses if none of its 4 widgets are on */}
+      {(enabledWidgets.has('byStatus') || enabledWidgets.has('byPriority') || enabledWidgets.has('slaStatus') || enabledWidgets.has('slaCompliance')) && (
       <Section title="Ticket Breakdown" subtitle="Status, priority, and SLA standing">
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-4 lg:items-stretch">
-        <Card title="My Tickets by Status"><Donut data={statusDonutData} fallbackHref={myAssignedFallback} /></Card>
-        <Card title="My Tickets by Priority"><Donut data={priorityDonutData} fallbackHref={myAssignedFallback} /></Card>
-        <Card title="SLA Status (My Tickets)"><Donut data={slaStatusDonutData} fallbackHref={myAssignedFallback} /></Card>
-        <Card title="SLA Compliance (My Tickets)">
+        {enabledWidgets.has('byStatus') && <Card title="My Tickets by Status" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={statusDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('byPriority') && <Card title="My Tickets by Priority" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={priorityDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('slaStatus') && <Card title="SLA Status (My Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={slaStatusDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('slaCompliance') && <Card title="SLA Compliance (My Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <Donut data={slaComplianceDonutData} centerLabel={`${data.slaCompliancePct ?? 100}%`} centerSub="Compliance" fallbackHref={myAssignedFallback} />
-        </Card>
+        </Card>}
       </div>
       </Section>
+      )}
 
       {/* Bar charts row — when the journey has nothing to show, its compact empty
           state joins this row as a 4th tile instead of sitting alone as a giant
@@ -1069,27 +1302,28 @@ export default function MyDashboardPage() {
           department rows), it gets its own full-width section below instead.
           Grouped with the journey list into one collapsed-by-default Section --
           secondary, drill-down detail rather than the first thing worth seeing. */}
+      {(enabledWidgets.has('movedByMe') || enabledWidgets.has('receivedByMe') || enabledWidgets.has('bySourceDept') || enabledWidgets.has('journey')) && (
       <Section title="Activity & Department Trends" subtitle={dateRangeLabel} defaultOpen={false}>
       <div className={cn('grid grid-cols-1 gap-3', journey.length === 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
-        <Card title="Tickets Moved to Other Departments (By Me)" subtitle={dateRangeLabel}>
+        {enabledWidgets.has('movedByMe') && <Card title="Tickets Moved to Other Departments (By Me)" subtitle={dateRangeLabel} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(movedByMe.map((r) => ({ ...r, count: r.cnt })))} color="#3B82F6" fallbackHref={myAssignedFallback} />
-        </Card>
-        <Card title="Tickets Received from Other Departments" subtitle={dateRangeLabel}>
+        </Card>}
+        {enabledWidgets.has('receivedByMe') && <Card title="Tickets Received from Other Departments" subtitle={dateRangeLabel} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(receivedByMe.map((r) => ({ ...r, count: r.cnt })))} color="#8B5CF6" fallbackHref={myAssignedFallback} />
-        </Card>
-        <Card title="My Current Tickets by Source Department (From)">
+        </Card>}
+        {enabledWidgets.has('bySourceDept') && <Card title="My Current Tickets by Source Department (From)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(bySourceDept)} color="#14B8A6" fallbackHref={myAssignedFallback} />
-        </Card>
-        {journey.length === 0 && (
-          <Card title="My Ticket Journey (Current Tickets)">
+        </Card>}
+        {enabledWidgets.has('journey') && journey.length === 0 && (
+          <Card title="My Ticket Journey (Current Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
             <DeptBarChart data={[]} color="#F59E0B" fallbackHref={myAssignedFallback} />
           </Card>
         )}
       </div>
 
       {/* Ticket journey — full width, only rendered once there's real data */}
-      {journey.length > 0 && (
-        <Card title="My Ticket Journey (Current Tickets)">
+      {enabledWidgets.has('journey') && journey.length > 0 && (
+        <Card title="My Ticket Journey (Current Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <div className="w-full space-y-4">
             {journey.map((j, i) => {
               const stageIdx = j.completed >= j.total * 0.5 ? 3 : j.waiting >= j.total * 0.5 ? 2 : j.inProgress >= j.total * 0.5 ? 1 : 0;
@@ -1126,6 +1360,7 @@ export default function MyDashboardPage() {
         </Card>
       )}
       </Section>
+      )}
       </>
       )}
     </div>

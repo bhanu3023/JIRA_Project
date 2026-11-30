@@ -1142,6 +1142,11 @@ export default function FiltersPage() {
   const [selTicketCategory, setSelTicketCategory] = useState<string[]>([]);
   const [selBreached, setSelBreached] = useState<'yes' | 'no' | ''>('');
   const [selOverdue, setSelOverdue] = useState<'yes' | 'no' | ''>('');
+  // Which of the Content/Message/Email/Multiple/Other/No product type chips
+  // (next to the result count) is active, if any -- clicking one filters down
+  // to exactly the tickets counted under it (see productTypeBucketSql/
+  // productTypeBucketPrisma in jira-pg-api.ts). '' = no chip selected.
+  const [selProductTypeBucket, setSelProductTypeBucket] = useState('');
 
   /* issues */
   const [issues, setIssues]   = useState<any[]>([]);
@@ -1466,7 +1471,7 @@ export default function FiltersPage() {
     text.trim() || selSpaces.length || selQueue || selAssignees.length || selReporters.length ||
     selTypes.length || selStatuses.length || selPriorities.length ||
     selCreated || selUpdated || selWorked || selDueDate || selResolved || selDepartment ||
-    selProductType.length || selProductionTicket.length || selCombination || selCustomerName.length || selClientName.length || selProjectManager.length || selProjectPool || selInfraIssueType.length || selTicketCategory.length || selBreached || selOverdue,
+    selProductType.length || selProductionTicket.length || selCombination || selCustomerName.length || selClientName.length || selProjectManager.length || selProjectPool || selInfraIssueType.length || selTicketCategory.length || selBreached || selOverdue || selProductTypeBucket,
   );
 
   // Builds the filter params both the live table and the CSV export send —
@@ -1568,12 +1573,15 @@ export default function FiltersPage() {
         if (selTicketCategory.length) params.ticketCategory = selTicketCategory.join(MULTI_SEP);
         if (selBreached) params.slaBreached = selBreached;
         if (selOverdue) params.overdue = selOverdue;
+        // Content/Message/Email/Multiple/Other/No product type chip, if one
+        // is active -- see productTypeBucketSql/productTypeBucketPrisma.
+        if (selProductTypeBucket) params.productTypeBucket = selProductTypeBucket;
 
         // Text search
         if (text.trim()) params.q = text.trim();
 
         return params;
-  }, [spaces, selSpaces, selQueue, allMembers, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, text]);
+  }, [spaces, selSpaces, selQueue, allMembers, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, selProductTypeBucket, text]);
 
   /* fetch issues — all filtering done server-side for accuracy.
      Short (150ms) debounce -- NOT the old flat 400ms, which made every
@@ -1686,8 +1694,14 @@ export default function FiltersPage() {
     projectPool:    { label: 'Project Pool',    getValue: (i) => i.projectPool ?? '' },
     infraIssueType: { label: 'Infra Issue Type', getValue: (i) => i.infraIssueType ?? '' },
     ticketCategory: { label: 'Ticket Category', getValue: (i) => i.ticketCategory ?? '' },
-    dueDate:        { label: 'Due Date',        getValue: (i) => i.dueDate ?? '' },
-    resolved:       { label: 'Resolved date',   getValue: (i) => i.resolvedAt ?? '' },
+    // dueDate/resolved used to export the raw UTC ISO timestamp (e.g.
+    // "2026-11-23T23:51:40.258Z") straight from the API response, while
+    // Created/Updated right next to them in the same row were already
+    // formatted with toLocaleString() -- same underlying Date value, two
+    // different, inconsistent formats in the same export. Matching that
+    // formatting here too.
+    dueDate:        { label: 'Due Date',        getValue: (i) => (i.dueDate ? new Date(i.dueDate).toLocaleString() : '') },
+    resolved:       { label: 'Resolved date',   getValue: (i) => (i.resolvedAt ? new Date(i.resolvedAt).toLocaleString() : '') },
   };
   // One row per ticket. The Assignee column holds the same single person the
   // Assignee filter matches on, so filtering it in Excel gives the app's
@@ -1978,6 +1992,7 @@ export default function FiltersPage() {
 
   const clearAll = () => {
     applyCriteria({});
+    setSelProductTypeBucket('');
     setActiveFilterId(null);
   };
 
@@ -2515,6 +2530,32 @@ export default function FiltersPage() {
             </span>
           </div>
         )}
+        {/* Same union behavior as Created+Updated above, called out
+            separately because this is the combination that makes a Queue's
+            count match MBR's own "Total tickets" for the same department and
+            date range -- MBR counts a ticket if it was EITHER created or
+            resolved in range, not just created. With only Created set here,
+            this list is a strict subset of MBR's number by design, not a
+            bug -- see the matching comment in jira-pg-api.ts. */}
+        {selCreated && selResolved && (
+          <div className="flex items-start gap-2 px-4 py-2 bg-blue-50 border-b border-blue-100 text-[11.5px] text-blue-800">
+            <Filter size={13} className="mt-0.5 flex-shrink-0" />
+            <span>
+              Created and Resolved date are combined as <strong>either one</strong>: a ticket created in its range, or
+              resolved in its range, is included.
+            </span>
+          </div>
+        )}
+        {selQueue && selCreated && !selResolved && (
+          <div className="flex items-start gap-2 px-4 py-2 bg-amber-50 border-b border-amber-100 text-[11.5px] text-amber-800">
+            <Filter size={13} className="mt-0.5 flex-shrink-0" />
+            <span>
+              Comparing this count to MBR? MBR&apos;s totals for a department count tickets created <strong>or</strong>
+              resolved in the date range, not created-only. Add a <strong>Resolved date</strong> filter with the same
+              range as Created to match MBR&apos;s number exactly.
+            </span>
+          </div>
+        )}
         {/* Filters the server can't apply in the current combination --
             shown instead of silently doing nothing (buildFilterParams only
             sends a Queue with exactly one space, and Worked only with a
@@ -2548,7 +2589,10 @@ export default function FiltersPage() {
             </p>
             {/* Content / Message / Email / Multiple always show; Other and
                 No product type only when there are any, so the numbers
-                always add up to the total. */}
+                always add up to the total. Clickable -- filters down to
+                exactly the tickets counted under that chip (see
+                selProductTypeBucket / productTypeBucketSql). Clicking the
+                active chip again clears it back to the full total. */}
             {!loadingIssues && productCounts && total > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {([
@@ -2556,12 +2600,27 @@ export default function FiltersPage() {
                   ['multiple', 'Multiple'], ['other', 'Other'], ['none', 'No product type'],
                 ] as const)
                   .filter(([k]) => ['content', 'message', 'email', 'multiple'].includes(k) || (productCounts[k] || 0) > 0)
-                  .map(([k, label]) => (
-                    <span key={k} className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[11.5px] text-gray-600">
-                      {label}
-                      <span className="font-semibold text-gray-800">{(productCounts[k] || 0).toLocaleString()}</span>
-                    </span>
-                  ))}
+                  .map(([k, label]) => {
+                    const active = selProductTypeBucket === k;
+                    return (
+                      <button
+                        key={k}
+                        onClick={() => setSelProductTypeBucket((prev) => (prev === k ? '' : k))}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] transition-colors',
+                          active ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50',
+                        )}
+                      >
+                        {label}
+                        <span className={cn('font-semibold', active ? 'text-blue-800' : 'text-gray-800')}>{(productCounts[k] || 0).toLocaleString()}</span>
+                      </button>
+                    );
+                  })}
+                {selProductTypeBucket && (
+                  <button onClick={() => setSelProductTypeBucket('')} className="text-[11px] text-gray-400 hover:text-red-500">
+                    Clear
+                  </button>
+                )}
               </div>
             )}
           </div>

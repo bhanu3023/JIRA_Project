@@ -998,7 +998,31 @@ export default function RichTextEditor({
       e.preventDefault();
       editorRef.current?.focus();
       const rows = plainText.replace(/\r/g, '').split('\n').filter(row => row.length > 0);
-      document.execCommand('insertHTML', false, buildBorderedTable(rows.map(row => row.split('\t'))));
+      // Excel commonly leaves trailing tabs on some rows and not others (a
+      // row that happened to have a cell selected one column further right
+      // at some point, a merged-cell artifact, etc.) -- splitting on '\t'
+      // directly then gave each <tr> a different number of <td>s, rendering
+      // as a ragged table (some rows with one box, others with two or three
+      // empty ones trailing after). Trim trailing EMPTY cells per row first
+      // (real blank cells in the middle of a row are kept), then pad every
+      // row out to the longest row's length so the table is rectangular.
+      const trimmedRows = rows.map((row) => {
+        const cells = row.split('\t');
+        while (cells.length > 1 && cells[cells.length - 1].trim() === '') cells.pop();
+        return cells;
+      });
+      const maxCols = Math.max(1, ...trimmedRows.map((r) => r.length));
+      if (maxCols === 1) {
+        // Every row really is a single value (the common case: a one-column
+        // spreadsheet selection with incidental trailing-tab noise) -- a
+        // bordered grid of boxes reads as broken for a plain list, so insert
+        // it as one line per value instead, same as the no-tabs single-
+        // column-of-tokens branch below.
+        document.execCommand('insertHTML', false, trimmedRows.map((r) => `<div>${escapeHtml(r[0])}</div>`).join(''));
+      } else {
+        const paddedRows = trimmedRows.map((r) => [...r, ...Array(maxCols - r.length).fill('')]);
+        document.execCommand('insertHTML', false, buildBorderedTable(paddedRows));
+      }
       emit();
       return;
     }
