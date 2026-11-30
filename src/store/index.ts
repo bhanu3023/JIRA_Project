@@ -175,10 +175,18 @@ export const useStore = create<AppState>((set, get) => ({
       set({ user, isAuthenticated: true, initializing: false });
     } catch (err: any) {
       if (epochAtStart !== authEpoch) return;
-      // Only clear session on explicit auth failure — not on server/DB errors.
+      // Only clear session on explicit auth failure — not on server/DB errors,
+      // and not on a 429 rate-limit response (jira-pg-api.ts's isRateLimited,
+      // a generous 400 req/60s per-user cap -- its exact message is "Too many
+      // requests..."). A rate limit says nothing about whether the session is
+      // still valid; treating it as an auth failure logged a legitimately
+      // logged-in user out, whose app then retried/reloaded, generating MORE
+      // requests while still inside the same rate-limit window -- a
+      // self-inflicted logout-and-retry storm from what should have been a
+      // single transient, ignorable blip.
       // 401 is already handled in api.ts (redirects to login + removes token).
       const msg = err?.message || '';
-      const isServerError = msg.includes('Database') || msg.includes('server error') || msg.includes('503') || msg.includes('500');
+      const isServerError = msg.includes('Database') || msg.includes('server error') || msg.includes('503') || msg.includes('500') || msg.includes('Too many requests');
       if (isServerError) {
         // Keep token; mark as authenticated with a placeholder so the app loads
         set({ isAuthenticated: true, initializing: false });
