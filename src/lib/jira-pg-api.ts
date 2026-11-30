@@ -6610,6 +6610,54 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
 // the buckets add up to the total. No product type, or one that isn't
 // Content/Message/Email, goes under "none" / "other".
 type ProductTypeCounts = { content: number; message: number; email: number; multiple: number; other: number; none: number };
+// SQL equivalent of bucketProductTypes' per-row classification, so clicking
+// one of the Filters page's Content/Message/Email/Multiple/Other/No product
+// type chips (see the GET /issues `productTypeBucket` param below) returns
+// exactly the tickets counted under that chip -- previously those chips were
+// purely informational with nothing to click. ILIKE-contains rather than an
+// exact comma-split count (what bucketProductTypes does in JS) since this
+// runs as a WHERE clause, not a per-row scan -- the one edge case that can
+// disagree is a stored value with stray/trailing comma noise and nothing
+// real after it (JS would drop the empty segment and call it a single type;
+// ILIKE '%,%' would call it "multiple") -- a minor, rare mismatch accepted
+// for staying in plain parameterized SQL/Prisma instead of a raw expression
+// per branch.
+function productTypeBucketSql(bucket: string, paramIdx: number): { clause: string; params: any[] } | null {
+  const col = `i."productType"`;
+  switch (bucket) {
+    case 'content': return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%content%'] };
+    case 'message': return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%message%'] };
+    case 'email':   return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%email%'] };
+    case 'multiple': return { clause: `${col} ILIKE '%,%'`, params: [] };
+    case 'none':    return { clause: `(${col} IS NULL OR TRIM(${col}) = '')`, params: [] };
+    case 'other':   return {
+      clause: `(${col} IS NOT NULL AND TRIM(${col}) <> '' AND ${col} NOT ILIKE '%,%' AND ${col} NOT ILIKE '%content%' AND ${col} NOT ILIKE '%message%' AND ${col} NOT ILIKE '%email%')`,
+      params: [],
+    };
+    default: return null;
+  }
+}
+// Same classification, as a Prisma `where` fragment -- used by the one
+// branch (the general, non-dept-scoped issues query) that builds its WHERE
+// through Prisma's object syntax instead of raw SQL.
+function productTypeBucketPrisma(bucket: string): Record<string, unknown> | null {
+  const notContains = (s: string) => ({ NOT: { productType: { contains: s, mode: 'insensitive' as const } } });
+  switch (bucket) {
+    case 'content': return { AND: [{ productType: { contains: 'content', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'message': return { AND: [{ productType: { contains: 'message', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'email':   return { AND: [{ productType: { contains: 'email', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'multiple': return { productType: { contains: ',' } };
+    case 'none':    return { OR: [{ productType: null }, { productType: '' }] };
+    case 'other':   return {
+      AND: [
+        { productType: { not: null } },
+        { NOT: { productType: '' } },
+        notContains(','), notContains('content'), notContains('message'), notContains('email'),
+      ],
+    };
+    default: return null;
+  }
+}
 function bucketProductTypes(rows: Array<[string | null | undefined, number]>): ProductTypeCounts {
   const counts: ProductTypeCounts = { content: 0, message: 0, email: 0, multiple: 0, other: 0, none: 0 };
   for (const [raw, n] of rows) {
@@ -8234,6 +8282,10 @@ async function _handleJiraPgApi(
     const projectManagerParam = url.searchParams.get('projectManager');
     const workTypeParam       = url.searchParams.get('workType');
     const productTypeParam    = url.searchParams.get('productType');
+    // Clicking one of the Filters page's Content/Message/Email/Multiple/
+    // Other/No product type chips -- see productTypeBucketSql/
+    // productTypeBucketPrisma above.
+    const productTypeBucketParam = url.searchParams.get('productTypeBucket');
     const productionTicketParam = url.searchParams.get('productionTicket');
     const combinationParam    = url.searchParams.get('combination');
     const projectPoolParam    = url.searchParams.get('projectPool');
@@ -8593,6 +8645,13 @@ async function _handleJiraPgApi(
         (where.AND as any[]).push({ OR: ptOr });
       }
     }
+    if (productTypeBucketParam) {
+      const bucketWhere = productTypeBucketPrisma(productTypeBucketParam);
+      if (bucketWhere) {
+        if (!where.AND) where.AND = [];
+        (where.AND as any[]).push(bucketWhere);
+      }
+    }
     applyMultiField(productionTicketParam, 'productionTicket');
     applyMultiField(combinationParam,    'combination');
     applyMultiField(projectPoolParam,    'projectPool');
@@ -8867,6 +8926,13 @@ async function _handleJiraPgApi(
               sentExtraClauses.push(`i."productType" ILIKE ANY($${sentParamIdx}::text[])`);
               sentExtraParams.push(ptVals.map((v) => `%${v}%`));
               sentParamIdx++;
+            }
+          }
+          if (productTypeBucketParam) {
+            const bucket = productTypeBucketSql(productTypeBucketParam, sentParamIdx);
+            if (bucket) {
+              sentExtraClauses.push(bucket.clause);
+              for (const p of bucket.params) { sentExtraParams.push(p); sentParamIdx++; }
             }
           }
           const sentSimpleTextFields: [string | null, string][] = [
@@ -9610,6 +9676,13 @@ async function _handleJiraPgApi(
           deptExtraClauses.push(listItemSql('productType', deptParamIdx));
           deptExtraParams.push(ptVals.map((v) => v.toLowerCase()));
           deptParamIdx++;
+        }
+      }
+      if (productTypeBucketParam) {
+        const bucket = productTypeBucketSql(productTypeBucketParam, deptParamIdx);
+        if (bucket) {
+          deptExtraClauses.push(bucket.clause);
+          for (const p of bucket.params) { deptExtraParams.push(p); deptParamIdx++; }
         }
       }
       // The custom text-field filters (Combination, etc.) were never layered
