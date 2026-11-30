@@ -118,7 +118,6 @@ export const TICKET_CATEGORIES = [
   'User Missing or Not Sync',
   'UI & Reporting',
   'Customization & Enhancements',
-  'Other',
 ];
 
 // Only shown/required for the Infra department -- distinguishes what kind of
