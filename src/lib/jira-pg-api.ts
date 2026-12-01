@@ -15202,8 +15202,13 @@ async function _handleJiraPgApi(
       params.push(Array.from(members)); n++;
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    // A date range already bounds the result, so return all of it -- a flat
+    // 500 cap silently cut a busy month down to its last ~9 days, in both
+    // the table and the Excel export (which is built from these same rows).
+    // The 1,000,000 is only a safety net; with no range at all keep the old 500.
+    const rowLimit = from || to ? 1000000 : 500;
     const rows = await pool.query(
-      `SELECT * FROM activity_worklogs ${where} ORDER BY "workDate" DESC, "createdAt" DESC LIMIT 500`,
+      `SELECT * FROM activity_worklogs ${where} ORDER BY "workDate" DESC, "createdAt" DESC LIMIT ${rowLimit}`,
       params
     );
     return json(rows.rows);
