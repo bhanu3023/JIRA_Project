@@ -1964,6 +1964,88 @@ async function runMigration15MinWarningScan(): Promise<{ notified: number }> {
   return results;
 }
 
+// Sanity SLA 1-hour warning, by explicit request (2026-12-01). The general
+// SLA warning scan above skips Sanity tickets entirely (they run on their own
+// clocks in sanity-sla.ts, not department policies), so this is their only
+// alert. Only two of the six Sanity clocks warn, one hour before they run
+// out: the main ticket's QA clock (6h) and a bug subtask's Dev clock (3h).
+// Overall, Infra, Migration and the QA re-test clock send nothing, and a
+// breach itself still only shows red in Filters. A paused clock (QA while a
+// Blocker is open, Dev while the bug is with another team) never warns.
+// Each clock warns at most once per ticket -- dedup + audit trail via the
+// ticket's History, same as the Migration 15-min warning above. The marker
+// must not contain "breached": several readers match that word in 'sla'
+// History entries. Goes to the assignee, or the reporter if unassigned.
+const SANITY_WARN_CLOCKS: Record<string, string> = { sanity_qa: 'QA', sanity_bug_dev: 'Dev' };
+const SANITY_WARN_MS = 60 * 60 * 1000;
+
+async function runSanityWarningScan(): Promise<{ notified: number }> {
+  const results = { notified: 0 };
+  try {
+    const active = await pool.query(
+      `SELECT i.*, s.category AS status_category
+       FROM issues i
+       LEFT JOIN statuses s ON i."statusId" = s.id
+       WHERE LOWER(TRIM(COALESCE(i."ticketCategory", ''))) = 'sanity'
+         AND i."resolvedAt" IS NULL
+         AND (s.category IS NULL OR s.category != 'done')
+         AND (i."parentKey" IS NULL OR i.sanity_bug_type IS NOT NULL)
+       LIMIT 2000`
+    );
+    const spaceRowCache: Record<string, { key: string; name: string } | null> = {};
+    for (const row of active.rows) {
+      const instances = await computeSanitySlaInstances(row, false).catch(() => null);
+      if (!instances) continue;
+      for (const inst of instances) {
+        const label = SANITY_WARN_CLOCKS[inst.policyId];
+        if (!label || inst.isPaused || inst.isCompleted || inst.isBreached) continue;
+        const msLeft = new Date(inst.dueTime).getTime() - Date.now();
+        if (msLeft <= 0 || msLeft > SANITY_WARN_MS) continue;
+
+        const marker = `Sanity ${label} SLA 1-hour warning sent`;
+        const already = await (db as any).issueHistory.findFirst({
+          where: { issueId: row.id, field: 'sla', newValue: { startsWith: marker } },
+          select: { id: true },
+        }).catch(() => null);
+        if (already) continue;
+
+        const key = row.cf_key || row.key;
+        const minsLeft = Math.ceil(msLeft / 60_000);
+        const recipientId = row.assigneeId || row.reporterId;
+        if (!recipientId) continue;
+        const user = await db.user.findUnique({ where: { id: recipientId }, select: { email: true, firstName: true, lastName: true } }).catch(() => null);
+        await notifyUsers([recipientId], null, {
+          type: 'SLA_BREACH',
+          title: `Sanity ${label} SLA breaching in ${minsLeft} min: ${key}`,
+          message: `${inst.policyName} will run out in ${minsLeft} minutes for: ${row.summary || key}`,
+          issueKey: key,
+        });
+        try {
+          if (!(row.spaceId in spaceRowCache)) {
+            spaceRowCache[row.spaceId] = await db.space.findUnique({ where: { id: row.spaceId }, select: { key: true, name: true } });
+          }
+          const spaceRow = spaceRowCache[row.spaceId];
+          if (spaceRow && user?.email) {
+            await notifySLABreach({
+              issueKey: key,
+              issueSummary: row.summary || key,
+              spaceKey: spaceRow.key,
+              spaceName: spaceRow.name,
+              slaName: inst.policyName,
+              minsLeft,
+              assigneeEmails: [user.email],
+            }).catch(() => {});
+          }
+        } catch { /* non-critical */ }
+        const who = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.email || 'recipient';
+        await logSlaHistory(null, row.id, `${marker} (${who})`);
+        results.notified++;
+      }
+    }
+  } catch (e: any) { console.error('[MonitorAgent:Sanity1h]', e?.message); }
+  return results;
+}
+
 // Server-side singleton scheduler. This used to be triggered from every open browser tab
 // (Header.tsx polled it on mount, then every 5 minutes) — with N staff members having the
 // app open at once, N copies of this scan ran concurrently every 5 minutes, each looping
@@ -1981,9 +2063,11 @@ async function runMigration15MinWarningScan(): Promise<{ notified: number }> {
 if (!globalThis.__monitorAgentInterval && process.env.DISABLE_BACKGROUND_JOBS !== 'true') {
   runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] initial run failed:', e?.message));
   runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] initial run failed:', e?.message));
+  runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] initial run failed:', e?.message));
   globalThis.__monitorAgentInterval = setInterval(() => {
     runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] scheduled run failed:', e?.message));
     runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] scheduled run failed:', e?.message));
+    runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] scheduled run failed:', e?.message));
   }, 30 * 1000);
 }
 

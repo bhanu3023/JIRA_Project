@@ -118,14 +118,10 @@ export const TICKET_CATEGORIES = [
   'User Missing or Not Sync',
   'UI & Reporting',
   'Customization & Enhancements',
-<<<<<<< HEAD
-=======
   // Sanity testing round -- gets its own Sanity SLA clocks (Overall / QA,
   // plus Dev / QA re-test on its bug subtasks) instead of the queue's normal
   // SLA policies. See src/lib/sanity-sla.ts.
   'Sanity',
-  'Other',
->>>>>>> 84364051ecf65ea6fb8b61c4eadb7a8b32388446
 ];
 
 // Only shown/required for the Infra department -- distinguishes what kind of
