@@ -94,7 +94,7 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white">
+    <div className="flex h-screen overflow-hidden bg-white dark:bg-slate-900">
       <ChunkErrorReloader />
       {isAuthenticated && <Sidebar />}
       {/* max-sm:ml-0 -- below the sm breakpoint the sidebar is an
@@ -107,7 +107,7 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
         {isAuthenticated && <Header />}
         <div className="relative flex-1 overflow-hidden">
           <NavigationLoader />
-          <main className="h-full overflow-auto bg-[#FAFBFC]">{children}</main>
+          <main className="h-full overflow-auto bg-[#FAFBFC] dark:bg-slate-900">{children}</main>
         </div>
       </div>
     </div>

@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
+import { useTheme } from 'next-themes';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
@@ -22,6 +23,8 @@ import {
   ChevronDown,
   X,
   Menu,
+  Sun,
+  Moon,
 } from 'lucide-react';
 
 const PRIVILEGED_ROLES = ['admin'];
@@ -54,6 +57,14 @@ export default function Header() {
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  // resolvedTheme (not theme) so an untouched "system" preference still shows
+  // the right Sun/Moon state, not just after an explicit toggle. mounted
+  // guards against the standard next-themes hydration mismatch -- the
+  // server render can't know the browser's system preference, so this stays
+  // on the light-mode icon until the client has mounted and read it.
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -450,6 +461,24 @@ export default function Header() {
                     <User size={15} className="text-blue-600" /> Profile
                   </Link>
                 </div>
+                {mounted && (
+                  <div className="border-t border-gray-200 px-4 py-3">
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Appearance</p>
+                    <div className="flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1">
+                      {([['light', 'Light', Sun], ['dark', 'Dark', Moon]] as const).map(([val, label, Icon]) => (
+                        <button
+                          key={val}
+                          onClick={() => setTheme(val)}
+                          className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-[12.5px] font-medium transition-colors ${
+                            resolvedTheme === val ? 'bg-white text-jira-dark shadow-sm' : 'text-gray-500 hover:text-gray-700'
+                          }`}
+                        >
+                          <Icon size={13} /> {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="border-t border-gray-200 py-1">
                   <button
                     onClick={async () => {

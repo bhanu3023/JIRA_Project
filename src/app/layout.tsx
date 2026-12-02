@@ -4,6 +4,7 @@ import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import Script from 'next/script';
 import RootLayoutClient from '@/components/layout/RootLayoutClient';
+import ThemeProvider from '@/components/layout/ThemeProvider';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -34,26 +35,32 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className={`${inter.className} antialiased bg-[#F4F5F7] text-[#172B4D] min-h-screen overflow-x-hidden`}>
+    // suppressHydrationWarning is the documented requirement for next-themes:
+    // it sets the dark/light class on <html> via an inline script before
+    // React hydrates (so there's no light-mode flash on a dark-preferring
+    // browser), which React would otherwise flag as a server/client mismatch.
+    <html lang="en" suppressHydrationWarning>
+      <body className={`${inter.className} antialiased bg-[#F4F5F7] text-[#172B4D] dark:bg-gray-900 dark:text-gray-100 min-h-screen overflow-x-hidden`}>
         {/* Serves public/runtime-config.js, which sets window.__APP_CONFIG__. beforeInteractive so
             it runs before the app bundle evaluates src/config/runtimeConfig.ts -- with any later
             strategy the bundle would read an undefined config and fall back to the baked-in
             build-time value, defeating the point of a runtime-editable file. */}
         <Script src="/runtime-config.js" strategy="beforeInteractive" />
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-              <div className="flex items-center justify-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'-0.3s'}} />
-                <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'-0.15s'}} />
-                <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'0s'}} />
+        <ThemeProvider>
+          <Suspense
+            fallback={
+              <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+                <div className="flex items-center justify-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'-0.3s'}} />
+                  <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'-0.15s'}} />
+                  <span className="h-2.5 w-2.5 rounded-full bg-blue-500 animate-bounce" style={{animationDelay:'0s'}} />
+                </div>
               </div>
-            </div>
-          }
-        >
-          <RootLayoutClient>{children}</RootLayoutClient>
-        </Suspense>
+            }
+          >
+            <RootLayoutClient>{children}</RootLayoutClient>
+          </Suspense>
+        </ThemeProvider>
       </body>
     </html>
   );
