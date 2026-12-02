@@ -4,6 +4,18 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Priority-pill colors -- referenced via CSS var from an inline style in
+   PriorityIcon.tsx's PRIORITIES array (see its own comment for why an
+   inline style needs this instead of a dark-mode.css class override). */
+:root {
+  --priority-badge-bg: #F9FAFB;
+  --priority-badge-text: #111827;
+}
+html.dark {
+  --priority-badge-bg: #334155;
+  --priority-badge-text: #f1f5f9;
+}
+
 @keyframes slideUpFade {
   from { opacity: 0; transform: translateY(20px); }
   to   { opacity: 1; transform: translateY(0); }

@@ -160,6 +160,47 @@ html.dark .text-\[\#065f46\] { color: #4ade80; }
 html.dark .text-\[\#3730a3\],
 html.dark .text-\[\#1d4ed8\] { color: #818cf8; }
 
+/* ---- Tailwind's opacity-modifier classes (bg-gray-50/60 etc.) compile to
+   a COMPLETELY DIFFERENT class name than the plain bg-gray-50 rule above
+   (the slash becomes part of the literal class, escaped as \/ in real CSS)
+   -- none of the bare-utility overrides above touch these at all. This was
+   the Worklog page's own "ticket summary cell looks muddy/low-contrast"
+   report: that cell's bg-gray-50/60 stayed a half-opacity near-white patch
+   over the dark page. white/* and text-white/* variants (used on the
+   purple header/sidebar rail, not a neutral surface) are deliberately left
+   alone -- that bar stays the same brand purple in both themes. ---- */
+html.dark .bg-gray-50\/40,
+html.dark .bg-gray-50\/50,
+html.dark .bg-gray-50\/60,
+html.dark .bg-gray-50\/70,
+html.dark .bg-gray-50\/80 { background-color: rgba(30, 41, 59, 0.6); }
+html.dark .bg-blue-50\/30,
+html.dark .bg-blue-50\/40,
+html.dark .bg-blue-50\/50,
+html.dark .bg-blue-50\/60,
+html.dark .bg-blue-50\/70 { background-color: rgba(59, 130, 246, 0.12); }
+html.dark .bg-green-50\/60 { background-color: rgba(34, 197, 94, 0.12); }
+html.dark .bg-red-50\/20 { background-color: rgba(239, 68, 68, 0.1); }
+html.dark .border-gray-200\/70,
+html.dark .border-gray-200\/80 { border-color: #475569; }
+
+/* ---- group-hover: modifier classes -- a DIFFERENT selector shape than the
+   plain hover: rules above (only active while an ANCESTOR with the `group`
+   class is hovered, e.g. a sticky table cell that should darken together
+   with the rest of its row). This was the Filters page's own "hovering
+   shows white" report: a pinned/sticky cell's own bg-white (correctly dark
+   via the rule above) switches to group-hover:bg-gray-50 on row hover,
+   which fell straight through to Tailwind's own light-mode color since
+   nothing here matched that class name at all. ---- */
+html.dark .group:hover .group-hover\:bg-white,
+html.dark .group:hover .group-hover\:bg-gray-50 { background-color: #334155; }
+html.dark .group:hover .group-hover\:text-gray-900,
+html.dark .group:hover .group-hover\:text-gray-500 { color: #f1f5f9; }
+html.dark .group:hover .group-hover\:text-gray-400 { color: #cbd5e1; }
+html.dark .group:hover .group-hover\:text-blue-500,
+html.dark .group:hover .group-hover\:text-blue-600,
+html.dark .group:hover .group-hover\:text-blue-700 { color: #60a5fa; }
+
 /* ---- Shadows read as pure black blur on a dark page, far heavier than
    intended -- this app's own `shadow-sm` boxes are mostly flat cards, so a
    subtle border reads better here than a visible shadow. ---- */
