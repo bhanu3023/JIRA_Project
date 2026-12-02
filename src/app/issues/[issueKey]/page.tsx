@@ -4316,8 +4316,14 @@ export default function IssueDetailPage() {
               </PropRow>
             )}
 
-            {/* Ticket Category -- every board */}
-            {renderCustomField('ticketCategory', 'Ticket Category', 'select', TICKET_CATEGORIES, 'all')}
+            {/* Ticket Category -- every board; "Daily Task" is Infra-only, by
+                request -- same "department is Infra" check CreateIssueModal
+                uses for its own Infra-only fields. */}
+            {renderCustomField('ticketCategory', 'Ticket Category', 'select',
+              String((issue as any).current_department || '').trim().toLowerCase() === 'infra'
+                ? [...TICKET_CATEGORIES, 'Daily Task']
+                : TICKET_CATEGORIES,
+              'all')}
 
             {/* Sanity Bug Type -- only on a subtask of a Sanity ticket. A
                 Blocker pauses the parent's Sanity QA clock while open. */}
