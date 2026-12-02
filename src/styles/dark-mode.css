@@ -210,3 +210,38 @@ html.dark .shadow-md,
 html.dark .shadow-lg,
 html.dark .shadow-xl,
 html.dark .shadow-2xl { box-shadow: 0 0 0 1px #334155; }
+
+/* ---- Pasted rich-text content (ticket descriptions, comments, Root Cause/
+   Fix Description) is user-authored HTML, often pasted straight from
+   Outlook/Word -- it frequently carries its OWN inline background-color/
+   color styles (highlight spans, quoted-text boxes) baked directly into
+   the stored HTML. An inline style isn't a class, so none of the rules
+   above can touch it, and the opposite problem bites too: a span with only
+   an inline background (no inline color) inherits whatever text color our
+   OWN wrapper's dark-mode class resolves to, producing invisible light-
+   on-light-highlight text (reported for real: a ticket description's
+   quoted lines were barely visible light-gray text sitting on their own
+   inline white-highlight background).
+   Rather than try to chase every possible embedded color, `.rich-html-content`
+   (added to every description/comment/Root-Cause/Fix-Description renderer in
+   issues/[issueKey]/page.tsx) pins the whole block to a fixed light "paper"
+   appearance in dark mode, exactly like a document viewer would -- content
+   renders exactly as it was authored (assuming a white page), independent of
+   the surrounding app theme. The universal-selector rule has the same
+   specificity as the single-class rules above it, so it only reliably wins
+   via !important, not source order alone -- deliberate here, since
+   overriding arbitrary inline styles from pasted content is the entire
+   point. */
+html.dark .rich-html-content {
+  background-color: #ffffff !important;
+  color: #111827 !important;
+  border-radius: 6px;
+}
+html.dark .rich-html-content * {
+  background-color: transparent !important;
+  color: inherit !important;
+  border-color: #e5e7eb !important;
+}
+html.dark .rich-html-content a { color: #2563eb !important; }
+html.dark .rich-html-content code,
+html.dark .rich-html-content pre { background-color: #f1f5f9 !important; color: #1e293b !important; }

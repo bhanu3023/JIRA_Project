@@ -544,7 +544,7 @@ export default function IssueDetailPage() {
     if (/<[a-z][\s\S]*>/i.test(body)) {
       // HTML content — render directly, intercept all link clicks to force new tab
       return <div
-        className="text-[14px] text-[#172B4D] leading-relaxed break-words [&_*]:![float:none] [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_a]:hover:text-blue-800 [&_code]:bg-slate-100 [&_code]:!text-slate-800 [&_code]:rounded [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+        className="rich-html-content text-[14px] text-[#172B4D] leading-relaxed break-words [&_*]:![float:none] [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_a]:hover:text-blue-800 [&_code]:bg-slate-100 [&_code]:!text-slate-800 [&_code]:rounded [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
         dangerouslySetInnerHTML={{ __html: linkifyHtml(body) }}
         onClick={(e) => {
           const target = e.target as HTMLElement;
@@ -2455,7 +2455,7 @@ export default function IssueDetailPage() {
                 return (
                 /<[a-z][\s\S]*>/i.test(renderHtml) ? (
                 <div
-                  className="text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words
+                  className="rich-html-content text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words
                     [&_*]:![float:none]
                     [&_h2]:font-bold [&_h2]:text-base [&_h2]:mt-2 [&_h2]:mb-1
                     [&_h3]:font-bold [&_h3]:text-sm  [&_h3]:mt-2 [&_h3]:mb-1
@@ -2497,7 +2497,7 @@ export default function IssueDetailPage() {
                 />
                 ) : (
                 <div
-                  className="text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words"
+                  className="rich-html-content text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words"
                   dangerouslySetInnerHTML={{ __html: renderHtml }}
                   onClick={() => { setEditing('description'); setEditValue(protectMigrationHeaders(issue.description || '')); }}
                 />
@@ -3150,7 +3150,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).rootCause
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).rootCause)
-                              ? <div className="[&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).rootCause }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).rootCause }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).rootCause}</span>)
                           : <span className="text-gray-400 italic">Click to add root cause…</span>}
                       </button>
@@ -3202,7 +3202,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).fixDescription
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).fixDescription)
-                              ? <div className="[&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).fixDescription }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).fixDescription }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).fixDescription}</span>)
                           : <span className="text-gray-400 italic">Click to add fix description…</span>}
                       </button>
@@ -3411,7 +3411,7 @@ export default function IssueDetailPage() {
                             <span className="font-semibold text-gray-700 text-[13px]">System</span>
                             <span className="text-gray-400 text-[11px]">{formatJiraDateTime(c.createdAt)}</span>
                           </div>
-                          <div className="text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: c.body }}
+                          <div className="rich-html-content text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: c.body }}
                             onClick={(e) => { const t = e.target as HTMLElement; if (t.tagName === 'IMG') { const src = (t as HTMLImageElement).src; if (src) setLightboxSrc(src); } }} />
                         </div>
                       </div>
