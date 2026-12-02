@@ -109,6 +109,57 @@ html.dark .border-gray-400 { border-color: #475569; }
 html.dark .divide-gray-50 > * + *,
 html.dark .divide-gray-100 > * + * { border-color: #334155; }
 
+/* ---- Arbitrary-hex "near white" surface backgrounds -- Tailwind compiles
+   bg-[#hex] to a literal class with the brackets/hash escaped, so these
+   need naming one at a time rather than a clean utility-name rule like the
+   ones above. This was the actual cause of the "text is unreadable" report:
+   a ticket row's own bg-[#FAFBFC] (and the same handful of near-white
+   shades reused elsewhere -- page backgrounds, table headers, hover
+   states) stayed near-white in dark mode while the TEXT inside it correctly
+   flipped light, which is as low-contrast as it sounds. ---- */
+html.dark .bg-\[\#FAFBFC\],
+html.dark .bg-\[\#f0f2f5\],
+html.dark .bg-\[\#f9fafb\],
+html.dark .bg-\[\#f7f8f9\],
+html.dark .bg-\[\#F7F8F9\],
+html.dark .bg-\[\#F4F5F7\],
+html.dark .bg-\[\#f8fafc\],
+html.dark .bg-\[\#f8f9fb\],
+html.dark .bg-\[\#e5e7eb\] { background-color: #1e293b; }
+
+/* ---- Arbitrary-hex colored tints (same idea as the named bg-blue-50/
+   bg-red-50/etc. tints above, just written as raw hex at their own call
+   sites instead of a Tailwind color name). ---- */
+html.dark .bg-\[\#f5f7ff\],
+html.dark .bg-\[\#e6efff\],
+html.dark .bg-\[\#e0e7ff\] { background-color: rgba(99, 102, 241, 0.15); }
+html.dark .bg-\[\#d1fae5\] { background-color: rgba(34, 197, 94, 0.15); }
+html.dark .bg-\[\#fef3c7\],
+html.dark .bg-\[\#fef9c3\],
+html.dark .bg-\[\#fed7aa\] { background-color: rgba(245, 158, 11, 0.15); }
+html.dark .bg-\[\#fee2e2\] { background-color: rgba(239, 68, 68, 0.15); }
+
+/* ---- Arbitrary-hex text colors (same "raw hex instead of a Tailwind
+   color name" pattern as the backgrounds above). ---- */
+html.dark .text-\[\#172B4D\],
+html.dark .text-\[\#2b2d42\] { color: #f1f5f9; }
+html.dark .text-\[\#6b7280\],
+html.dark .text-\[\#6B778C\],
+html.dark .text-\[\#44546f\] { color: #94a3b8; }
+html.dark .text-\[\#9ca3af\] { color: #64748b; }
+/* Priority-badge text (Reports > Team Analytics' own ported palette) --
+   paired with that section's own light tint backgrounds above; lightened
+   the same way as the named colored-text rules further up. */
+html.dark .text-\[\#991b1b\],
+html.dark .text-\[\#e63946\] { color: #f87171; }
+html.dark .text-\[\#9a3412\],
+html.dark .text-\[\#92400e\],
+html.dark .text-\[\#a16207\],
+html.dark .text-\[\#854d0e\] { color: #fbbf24; }
+html.dark .text-\[\#065f46\] { color: #4ade80; }
+html.dark .text-\[\#3730a3\],
+html.dark .text-\[\#1d4ed8\] { color: #818cf8; }
+
 /* ---- Shadows read as pure black blur on a dark page, far heavier than
    intended -- this app's own `shadow-sm` boxes are mostly flat cards, so a
    subtle border reads better here than a visible shadow. ---- */
