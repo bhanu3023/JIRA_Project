@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
+import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT } from '@/lib/time-spent';
 import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, buildMentionHtml } from '@/lib/utils';
 import { trackRecentItem } from '@/lib/recent-items';
 import { PriorityIcon, getPriorityMeta, getSelectablePriorities } from '@/components/ui/PriorityIcon';
@@ -134,30 +135,6 @@ function getBreachedByName(activity: any[] | undefined, dept: string | null): st
     if (!earliest || at < earliest.at) earliest = { at, name: m[2] || null };
   }
   return earliest?.name || null;
-}
-
-// Worklog "Time spent" entry, matching real Jira's own log-work field: a
-// single free-text box like "2h 30m" / "1d 4h" / "45m" rather than a
-// decimal-hours-only number spinner, which had no way to enter minutes at
-// all. 1d = 8h and 1w = 5d, Jira's own defaults. A bare number with no unit
-// (e.g. "2") is still accepted and treated as hours, matching what the old
-// plain-hours input used to take, so existing muscle memory keeps working.
-const TIME_SPENT_RE = /(\d+(?:\.\d+)?)\s*(w|d|h|m)/gi;
-function parseTimeSpent(input: string): number | null {
-  const trimmed = input.trim().toLowerCase();
-  if (!trimmed) return null;
-  if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(parseFloat(trimmed) * 60);
-  const unitMinutes: Record<string, number> = { w: 5 * 8 * 60, d: 8 * 60, h: 60, m: 1 };
-  let totalMinutes = 0;
-  let matched = false;
-  let m: RegExpExecArray | null;
-  TIME_SPENT_RE.lastIndex = 0;
-  while ((m = TIME_SPENT_RE.exec(trimmed))) {
-    matched = true;
-    totalMinutes += parseFloat(m[1]) * unitMinutes[m[2]];
-  }
-  if (!matched || totalMinutes <= 0) return null;
-  return Math.round(totalMinutes);
 }
 
 // A bare URL typed as plain text (e.g. "Server - https://qarelease...") only
@@ -606,7 +583,7 @@ export default function IssueDetailPage() {
   const handleAddWorklog = async () => {
     setWorklogError('');
     const minutes = parseTimeSpent(worklogHours);
-    if (!minutes) { setWorklogError('Enter a valid time spent, e.g. 2h 30m.'); return; }
+    if (!minutes) { setWorklogError('Enter a valid time spent, e.g. 30 (minutes) or 1h 30m.'); return; }
     setWorklogSubmitting(true);
     try {
       await api.addWorklog(issueKey, {
@@ -633,7 +610,7 @@ export default function IssueDetailPage() {
     if (!worklogRequiredModal) return;
     setWorklogGateError('');
     const minutes = parseTimeSpent(worklogGateHours);
-    if (!minutes) { setWorklogGateError('Enter a valid time spent, e.g. 2h 30m.'); return; }
+    if (!minutes) { setWorklogGateError('Enter a valid time spent, e.g. 30 (minutes) or 1h 30m.'); return; }
     setWorklogGateSubmitting(true);
     try {
       await api.addWorklog(issueKey, {
@@ -4627,11 +4604,11 @@ export default function IssueDetailPage() {
                       <div>
                         <label className="block text-[10px] font-medium text-gray-500 mb-0.5">Time spent</label>
                         <input
-                          type="text" placeholder="e.g. 2h 30m"
+                          type="text" placeholder={TIME_SPENT_PLACEHOLDER}
                           value={worklogHours} onChange={(e) => setWorklogHours(e.target.value)}
                           className="w-full rounded border border-gray-300 px-1.5 py-1 text-[11.5px] outline-none focus:border-blue-500"
                         />
-                        <p className="text-[10px] text-gray-400 mt-0.5">Use w, d, h, m — e.g. 1d 4h, 2h 30m, 45m</p>
+                        <p className="text-[10px] text-gray-400 mt-0.5">{TIME_SPENT_HINT}</p>
                       </div>
                       <div>
                         <label className="block text-[10px] font-medium text-gray-500 mb-0.5">Date</label>
@@ -4907,7 +4884,7 @@ export default function IssueDetailPage() {
                   autoFocus
                   value={worklogGateHours}
                   onChange={(e) => setWorklogGateHours(e.target.value)}
-                  placeholder="e.g. 2h 30m"
+                  placeholder={TIME_SPENT_PLACEHOLDER}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>

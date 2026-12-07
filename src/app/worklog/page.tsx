@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT } from '@/lib/time-spent';
 import { useStore } from '@/store';
 import { Clock, Calendar, X, Search, ChevronDown, Plus, Trash2, Download } from 'lucide-react';
 
@@ -240,10 +241,10 @@ function UserSearchSelect({
 // (own state/fetching/modal) so it doesn't need to touch WorklogPage's
 // already-large existing state.
 
-type DraftEntry = { activityType: string; hours: string; minutes: string; customReason: string; description: string };
+type DraftEntry = { activityType: string; timeSpent: string; customReason: string; description: string };
 
 function emptyDraft(activityType: string): DraftEntry {
-  return { activityType, hours: '', minutes: '', customReason: '', description: '' };
+  return { activityType, timeSpent: '', customReason: '', description: '' };
 }
 
 function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces }: {
@@ -315,10 +316,9 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
     if (!drafts.length) { setError('Select at least one activity.'); return; }
     const entries: Array<{ activityType: string; customReason?: string; timeSpentMinutes: number; description?: string }> = [];
     for (const d of drafts) {
-      const h = Math.max(0, parseInt(d.hours, 10) || 0);
-      const m = Math.max(0, parseInt(d.minutes, 10) || 0);
-      const total = h * 60 + m;
-      if (total <= 0) { setError(`Enter time spent for "${d.activityType}".`); return; }
+      // A plain number is minutes (the default unit); "1h 30m" etc. also work.
+      const total = parseTimeSpent(d.timeSpent) || 0;
+      if (total <= 0) { setError(`Enter time spent for "${d.activityType}", e.g. 30 (minutes) or 1h 30m.`); return; }
       if (d.activityType === 'Others' && !d.customReason.trim()) { setError('Enter a reason for "Others".'); return; }
       if (d.activityType === HELPING_ON_TICKETS && !d.description.trim()) { setError('Enter the ticket number(s) you helped on in Notes.'); return; }
       if (d.activityType === RETRIES_FAILED_IN_UI && !d.description.trim()) { setError(`Enter Notes for "${RETRIES_FAILED_IN_UI}".`); return; }
@@ -392,14 +392,9 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
                     <div className="px-3 pb-3 pt-1 space-y-2 border-t border-blue-100">
                       <div className="flex items-center gap-2">
                         <label className="text-[11px] text-gray-500 font-medium w-20">Time spent</label>
-                        <input type="number" min={0} placeholder="h" value={draft.hours}
-                          onChange={(e) => updateDraft(activityType, { hours: e.target.value })}
-                          className="w-16 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                        <span className="text-[11px] text-gray-400">h</span>
-                        <input type="number" min={0} max={59} placeholder="m" value={draft.minutes}
-                          onChange={(e) => updateDraft(activityType, { minutes: e.target.value })}
-                          className="w-16 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                        <span className="text-[11px] text-gray-400">m</span>
+                        <input type="text" placeholder={TIME_SPENT_PLACEHOLDER} title={TIME_SPENT_HINT} value={draft.timeSpent}
+                          onChange={(e) => updateDraft(activityType, { timeSpent: e.target.value })}
+                          className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
                       </div>
                       {activityType === 'Others' && (
                         <div className="flex items-center gap-2">
