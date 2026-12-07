@@ -213,6 +213,14 @@ class ApiClient {
     return this.request<{ matches: Array<{ key: string; displayKey: string; summary: string; status: string; statusCategory: string; matchPercent: number; isExactMatch: boolean }> }>(`/issues/similar?${params.toString()}`);
   }
 
+  // Published KB articles the user can read that relate to the ticket being
+  // written -- shown alongside the similar-ticket check in Create Issue.
+  getSimilarKbArticles(summary: string, description?: string) {
+    const params = new URLSearchParams({ summary });
+    if (description) params.set('description', description);
+    return this.request<{ matches: Array<{ id: string; title: string; excerpt: string; authorName: string | null; matchPercent: number }> }>(`/kb/similar?${params.toString()}`);
+  }
+
   // Users
   getUsers() { return this.request<any[]>('/users'); }
   createUser(data: any) { return this.request<any>('/users', { method: 'POST', body: JSON.stringify(data) }); }

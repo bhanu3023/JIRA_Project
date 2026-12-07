@@ -514,6 +514,86 @@ export async function handleKbApi(
     );
   }
 
+  // GET kb/similar?summary=&description= -- KB articles related to a ticket
+  // being written in the Create Issue modal, shown next to the "Possibly
+  // related tickets" list so the reporter can read an existing article
+  // before raising the ticket. Only published KB articles (not release
+  // notes) the current user can already read -- same rule as the default
+  // kb/articles list -- so a suggestion never links to "not found".
+  if (path === 'kb/similar' && method === 'GET') {
+    const summary = (url.searchParams.get('summary') || '').trim();
+    const description = excerptOf(url.searchParams.get('description') || '', 2000);
+    if (summary.length < 8) return json({ matches: [] });
+
+    const STOP = new Set(['with', 'from', 'that', 'this', 'have', 'when', 'what', 'which', 'there', 'their', 'into', 'been', 'being', 'were', 'will', 'should', 'could', 'would', 'about', 'after', 'before', 'need', 'needs', 'please', 'issue', 'issues', 'unable', 'getting', 'ticket']);
+    const tokenize = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !STOP.has(w));
+    const keywords = Array.from(new Set(tokenize(summary))).slice(0, 8);
+    if (!keywords.length) return json({ matches: [] });
+    // Description words only help rank -- they never pull in candidates on
+    // their own, since a long description would match almost every article.
+    const descKeywords = Array.from(new Set(tokenize(description))).filter((w) => !keywords.includes(w)).slice(0, 15);
+
+    // Dice-coefficient bigram similarity, same measure issues/similar uses
+    // for ticket summaries, so the two lists' percentages read alike.
+    const bigrams = (s: string) => {
+      const norm = s.toLowerCase().replace(/\s+/g, ' ').trim();
+      const map = new Map<string, number>();
+      for (let i = 0; i < norm.length - 1; i++) map.set(norm.slice(i, i + 2), (map.get(norm.slice(i, i + 2)) || 0) + 1);
+      return map;
+    };
+    const dice = (a: string, b: string) => {
+      const aBg = bigrams(a), bBg = bigrams(b);
+      let overlap = 0, total = 0;
+      aBg.forEach((n, bg) => { overlap += Math.min(n, bBg.get(bg) || 0); total += n; });
+      bBg.forEach((n) => { total += n; });
+      return total === 0 ? 0 : (2 * overlap) / total;
+    };
+
+    const params: any[] = [];
+    const p = (v: any) => { params.push(v); return `$${params.length}`; };
+    const where = [`a.kind = 'kb'`, `a.status = 'published'`];
+    if (!isAdmin) {
+      const myTeams = await getUserTeamKeys(userId);
+      where.push(`(a.author_id = ${p(userId)} OR a.visibility = 'org' OR a.teams && ${p(myTeams)}::text[])`);
+    }
+    const likes = keywords.map((w) => p(`%${w}%`));
+    where.push(`(${likes.map((l) => `a.title ILIKE ${l} OR a.body_html ILIKE ${l}`).join(' OR ')})`);
+
+    try {
+      const rows = await pool.query(
+        `SELECT a.id, a.title, a.body_html, a.author_name, a.published_at
+         FROM kb_articles a WHERE ${where.join(' AND ')}
+         ORDER BY COALESCE(a.published_at, a.updated_at) DESC LIMIT 60`,
+        params,
+      );
+      const matches = rows.rows.map((r: any) => {
+        const title = String(r.title || '');
+        const titleLc = title.toLowerCase();
+        const bodyLc = excerptOf(r.body_html, 20000).toLowerCase();
+        const coverage = (words: string[], text: string) => words.length ? words.filter((w) => text.includes(w)).length / words.length : 0;
+        const titleSim = dice(summary, title);
+        let score = 0.45 * coverage(keywords, titleLc) + 0.3 * coverage(keywords, bodyLc) + 0.25 * titleSim;
+        if (descKeywords.length) score = 0.85 * score + 0.15 * coverage(descKeywords, `${titleLc} ${bodyLc}`);
+        score = Math.max(score, titleSim);
+        return {
+          id: r.id,
+          title,
+          excerpt: excerptOf(r.body_html, 140),
+          authorName: r.author_name || null,
+          matchPercent: Math.round(Math.min(1, score) * 100),
+        };
+      })
+        .filter((m) => m.matchPercent >= 30)
+        .sort((a, b) => b.matchPercent - a.matchPercent)
+        .slice(0, 5);
+      return json({ matches });
+    } catch (e: any) {
+      // A convenience lookup -- never worth breaking ticket creation over.
+      console.error('[kb/similar] failed:', e?.message);
+      return json({ matches: [] });
+    }
+  }
+
   // GET kb/articles?kind=kb|release&q=&scope=all|mine|drafts|approvals
   if (path === 'kb/articles' && method === 'GET') {
     // Temporary timing instrumentation -- diagnosing a reported "KB Articles

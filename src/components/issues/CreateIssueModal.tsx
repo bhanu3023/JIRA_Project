@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { WorkflowStatus, SpaceMember } from '@/types';
-import { X, ChevronDown, Info, AlertCircle, Search, Check } from 'lucide-react';
+import { X, ChevronDown, Info, AlertCircle, Search, Check, BookOpen } from 'lucide-react';
 import { getInitials, cn } from '@/lib/utils';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import SpaceIcon from '@/components/ui/SpaceIcon';
@@ -363,15 +363,22 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // "searched and found nothing" -- per explicit request, the latter case
   // needs its own "no related ticket found" message, not just silence.
   const [similarSearched, setSimilarSearched] = useState(false);
+  // Related KB articles, fetched alongside the similar-ticket check so the
+  // reporter can read an existing article before raising the ticket.
+  const [similarKb, setSimilarKb] = useState<Array<{ id: string; title: string; excerpt: string; authorName: string | null; matchPercent: number }>>([]);
   useEffect(() => {
-    if (!selectedSpaceKey || form.summary.trim().length < 8) { setSimilarIssues([]); setSimilarSearched(false); return; }
+    if (!selectedSpaceKey || form.summary.trim().length < 8) { setSimilarIssues([]); setSimilarKb([]); setSimilarSearched(false); return; }
     let cancelled = false;
     setSimilarLoading(true);
     const timer = setTimeout(() => {
-      api.getSimilarIssues(selectedSpaceKey, form.summary, form.description)
-        .then((res) => { if (!cancelled) setSimilarIssues(res.matches || []); })
-        .catch(() => { if (!cancelled) setSimilarIssues([]); })
-        .finally(() => { if (!cancelled) { setSimilarLoading(false); setSimilarSearched(true); } });
+      Promise.all([
+        api.getSimilarIssues(selectedSpaceKey, form.summary, form.description)
+          .then((res) => { if (!cancelled) setSimilarIssues(res.matches || []); })
+          .catch(() => { if (!cancelled) setSimilarIssues([]); }),
+        api.getSimilarKbArticles(form.summary, form.description)
+          .then((res) => { if (!cancelled) setSimilarKb(res.matches || []); })
+          .catch(() => { if (!cancelled) setSimilarKb([]); }),
+      ]).finally(() => { if (!cancelled) { setSimilarLoading(false); setSimilarSearched(true); } });
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [selectedSpaceKey, form.summary, form.description]);
@@ -799,6 +806,33 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                         <span className="text-[12px] font-semibold text-indigo-600 shrink-0">{m.displayKey}</span>
                         <span className="text-[12px] text-gray-700 truncate">{m.summary}</span>
                         <span className="text-[11px] text-gray-400 shrink-0 ml-auto">{m.status}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!similarLoading && similarKb.length > 0 && (
+                <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50 overflow-hidden">
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-blue-800 uppercase tracking-wide border-b border-blue-200">
+                    <BookOpen size={12} />
+                    Related KB articles — this may already be answered
+                  </div>
+                  <div className="divide-y divide-blue-100">
+                    {similarKb.map((a) => (
+                      <a
+                        key={a.id}
+                        href={`/kb?id=${encodeURIComponent(a.id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start gap-2 px-3 py-2 hover:bg-blue-100 transition-colors"
+                      >
+                        <span className="shrink-0 mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-200 text-blue-800">
+                          {a.matchPercent}% match
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[12px] font-semibold text-indigo-600 truncate">{a.title}</span>
+                          {a.excerpt && <span className="block text-[11px] text-gray-500 truncate">{a.excerpt}</span>}
+                        </span>
                       </a>
                     ))}
                   </div>
