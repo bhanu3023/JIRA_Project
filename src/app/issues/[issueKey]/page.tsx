@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
-import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT } from '@/lib/time-spent';
+import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT, todayLocalDate, workDateToIso, formatWorklogWhen } from '@/lib/time-spent';
 import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, buildMentionHtml } from '@/lib/utils';
 import { trackRecentItem } from '@/lib/recent-items';
 import { PriorityIcon, getPriorityMeta, getSelectablePriorities } from '@/components/ui/PriorityIcon';
@@ -286,7 +286,7 @@ export default function IssueDetailPage() {
   const [worklogFormOpen, setWorklogFormOpen] = useState(false);
   const [worklogHours, setWorklogHours] = useState('');
   const [worklogDesc, setWorklogDesc] = useState('');
-  const [worklogDate, setWorklogDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [worklogDate, setWorklogDate] = useState(() => todayLocalDate());
   const [worklogSubmitting, setWorklogSubmitting] = useState(false);
   const [worklogError, setWorklogError] = useState('');
   const [detailsExpanded, setDetailsExpanded] = useState(true);
@@ -405,7 +405,7 @@ export default function IssueDetailPage() {
   const [worklogRequiredModal, setWorklogRequiredModal] = useState<{ pendingStatusId: string } | null>(null);
   const [worklogGateHours, setWorklogGateHours] = useState('');
   const [worklogGateDesc, setWorklogGateDesc] = useState('');
-  const [worklogGateDate, setWorklogGateDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [worklogGateDate, setWorklogGateDate] = useState(() => todayLocalDate());
   const [worklogGateSubmitting, setWorklogGateSubmitting] = useState(false);
   const [worklogGateError, setWorklogGateError] = useState('');
   const [deptBlockModal, setDeptBlockModal] = useState(false);
@@ -590,9 +590,9 @@ export default function IssueDetailPage() {
         department: (issue as any)?.current_department || '',
         timeSpentMinutes: minutes,
         description: worklogDesc.trim() || undefined,
-        workDate: worklogDate,
+        workDate: workDateToIso(worklogDate),
       });
-      setWorklogHours(''); setWorklogDesc(''); setWorklogDate(new Date().toISOString().slice(0, 10));
+      setWorklogHours(''); setWorklogDesc(''); setWorklogDate(todayLocalDate());
       setWorklogFormOpen(false);
       loadWorklogs();
       // Logging work on a resolved ticket reopens it server-side -- refresh
@@ -620,10 +620,10 @@ export default function IssueDetailPage() {
         department: (issue as any)?.current_department || '',
         timeSpentMinutes: minutes,
         description: worklogGateDesc.trim() || undefined,
-        workDate: worklogGateDate,
+        workDate: workDateToIso(worklogGateDate),
       });
       const pendingStatusId = worklogRequiredModal.pendingStatusId;
-      setWorklogGateHours(''); setWorklogGateDesc(''); setWorklogGateDate(new Date().toISOString().slice(0, 10));
+      setWorklogGateHours(''); setWorklogGateDesc(''); setWorklogGateDate(todayLocalDate());
       setWorklogRequiredModal(null);
       const freshWorklogs = await api.getWorklogs(issueKey).catch(() => []);
       setWorklogs(Array.isArray(freshWorklogs) ? freshWorklogs : []);
@@ -4661,7 +4661,7 @@ export default function IssueDetailPage() {
                               <span className="text-[10.5px] font-medium text-blue-700 bg-blue-50 border border-blue-100 rounded px-1 py-0.5">
                                 {formatMinutes(w.timeSpentMinutes || 0)}
                               </span>
-                              <span className="text-[10.5px] text-gray-400">{formatJiraDateTime(w.workDate)}</span>
+                              <span className="text-[10.5px] text-gray-400">{formatWorklogWhen(w.workDate, w.createdAt, formatJiraDateTime)}</span>
                             </div>
                             {w.description && <p className="text-[11px] text-gray-500 mt-0.5 break-words">{w.description}</p>}
                           </div>
