@@ -36,6 +36,7 @@ interface FilterCriteria {
   workedRange?: string;
   dueDateRange?: string;
   resolvedRange?: string;
+  reopenedRange?: string;
   department?: string;
   productType?: string[];
   productionTicket?: string[];
@@ -805,6 +806,7 @@ const EXTRA_FILTER_OPTIONS = [
   { id: 'worked',         label: 'Worked',          group: 'Date' },
   { id: 'dueDate',        label: 'Due Date',        group: 'Date' },
   { id: 'resolved',       label: 'Resolved date',   group: 'Date' },
+  { id: 'reopened',       label: 'Reopened date',   group: 'Date' },
 ];
 
 /* ─── Simple text filter button ─── */
@@ -1108,6 +1110,14 @@ export default function FiltersPage() {
       if (cancelled) return;
       const q = (queues || []).find((qq: any) => (qq.name || '').toLowerCase() === selQueue.toLowerCase());
       const names: { value: string; label: string }[] = (q?.queueStatuses || []).map((s: any) => ({ value: s.name, label: s.name }));
+      // A resolved ticket that gets updated is auto-reopened into "Reopen"
+      // even when the queue's own status list doesn't define one (see the
+      // backend's buildAutoReopenStatusChange) -- offer it here regardless,
+      // just before the done statuses, so those tickets can be filtered.
+      if (names.length && !names.some((n) => /^re-?open(ed)?$/i.test(n.value.trim()))) {
+        const doneIdx = (q?.queueStatuses || []).findIndex((s: any) => s.category === 'done');
+        names.splice(doneIdx >= 0 ? doneIdx : names.length, 0, { value: 'Reopen', label: 'Reopen' });
+      }
       setQueueStatusOptions(names);
     }).catch(() => { if (!cancelled) setQueueStatusOptions([]); });
     return () => { cancelled = true; };
@@ -1130,6 +1140,9 @@ export default function FiltersPage() {
   const [selWorked, setSelWorked]         = useState('');
   const [selDueDate, setSelDueDate]       = useState('');
   const [selResolved, setSelResolved]     = useState('');
+  // Reopened date: tickets moved into Reopen within the range (from status
+  // History), whatever their status is now. ANDed with the other filters.
+  const [selReopened, setSelReopened]     = useState('');
   const [selDepartment, setSelDepartment] = useState('');
   const [selProductType, setSelProductType] = useState<string[]>([]);
   const [selProductionTicket, setSelProductionTicket] = useState<string[]>([]);
@@ -1215,6 +1228,7 @@ export default function FiltersPage() {
     if (key === 'worked')         setSelWorked('');
     if (key === 'dueDate')        setSelDueDate('');
     if (key === 'resolved')       setSelResolved('');
+    if (key === 'reopened')       setSelReopened('');
     if (key === 'reporter')       setSelReporters([]);
     if (key === 'priority')       setSelPriorities([]);
     if (key === 'department')     setSelDepartment('');
@@ -1312,6 +1326,7 @@ export default function FiltersPage() {
     const rWorked          = urlParams?.get('rWorked');
     const rDueDate         = urlParams?.get('rDueDate');
     const rResolved        = urlParams?.get('rResolved');
+    const rReopened        = urlParams?.get('rReopened');
     const rDepartment      = urlParams?.get('rDepartment');
     const rProductType     = urlParams?.get('rProductType');
     const rProductionTicket = urlParams?.get('rProductionTicket');
@@ -1339,6 +1354,7 @@ export default function FiltersPage() {
     if (rWorked) setSelWorked(rWorked);
     if (rDueDate) setSelDueDate(rDueDate);
     if (rResolved) setSelResolved(rResolved);
+    if (rReopened) setSelReopened(rReopened);
     if (rDepartment) setSelDepartment(rDepartment);
     const pipeSep = urlParams?.get('rSep') === 'pipe';
     if (rProductType) setSelProductType(splitMultiParam(rProductType, pipeSep));
@@ -1366,7 +1382,7 @@ export default function FiltersPage() {
       rProductType && 'productType', rProductionTicket && 'productionTicket', rCombination && 'combination', rCustomerName && 'customerName',
       rClientName && 'clientName', rProjectManager && 'projectManager', rProjectPool && 'projectPool',
       rInfraIssueType && 'infraIssueType', rTicketCategory && 'ticketCategory',
-      rWorked && 'worked', rDueDate && 'dueDate', rResolved && 'resolved',
+      rWorked && 'worked', rDueDate && 'dueDate', rResolved && 'resolved', rReopened && 'reopened',
     ].filter(Boolean) as string[];
     if (rExtras || impliedExtras.length) {
       setActiveExtras(Array.from(new Set([...(rExtras ? rExtras.split(',') : []), ...impliedExtras])));
@@ -1397,6 +1413,7 @@ export default function FiltersPage() {
     if (selWorked) p.rWorked = selWorked;
     if (selDueDate) p.rDueDate = selDueDate;
     if (selResolved) p.rResolved = selResolved;
+    if (selReopened) p.rReopened = selReopened;
     if (selDepartment) p.rDepartment = selDepartment;
     if (selProductType.length) p.rProductType = selProductType.join(MULTI_SEP);
     if (selProductionTicket.length) p.rProductionTicket = selProductionTicket.join(MULTI_SEP);
@@ -1413,7 +1430,7 @@ export default function FiltersPage() {
     if (text.trim()) p.rQ = text.trim();
     if (activeExtras.length) p.rExtras = activeExtras.join(',');
     return p;
-  }, [selSpaces, selQueue, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, text, activeExtras]);
+  }, [selSpaces, selQueue, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selReopened, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, text, activeExtras]);
 
   useEffect(() => {
     if (!skippedFirstUrlSyncRef.current) { skippedFirstUrlSyncRef.current = true; return; }
@@ -1470,7 +1487,7 @@ export default function FiltersPage() {
   const hasCriteria = Boolean(
     text.trim() || selSpaces.length || selQueue || selAssignees.length || selReporters.length ||
     selTypes.length || selStatuses.length || selPriorities.length ||
-    selCreated || selUpdated || selWorked || selDueDate || selResolved || selDepartment ||
+    selCreated || selUpdated || selWorked || selDueDate || selResolved || selReopened || selDepartment ||
     selProductType.length || selProductionTicket.length || selCombination || selCustomerName.length || selClientName.length || selProjectManager.length || selProjectPool || selInfraIssueType.length || selTicketCategory.length || selBreached || selOverdue || selProductTypeBucket,
   );
 
@@ -1549,6 +1566,7 @@ export default function FiltersPage() {
         if (selWorked && selQueue && selAssignees.length) params.workedRange = selWorked;
         if (selDueDate) params.dueDateRange = selDueDate;
         if (selResolved) params.resolvedRange = selResolved;
+        if (selReopened) params.reopenedRange = selReopened;
 
         // Hours actually spent in an "In Progress"-type status per ticket --
         // needs an extra issue_history query on the backend, so opt-in rather
@@ -1581,7 +1599,7 @@ export default function FiltersPage() {
         if (text.trim()) params.q = text.trim();
 
         return params;
-  }, [spaces, selSpaces, selQueue, allMembers, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, selProductTypeBucket, text]);
+  }, [spaces, selSpaces, selQueue, allMembers, selAssignees, selReporters, selTypes, selStatuses, selPriorities, selCreated, selUpdated, selWorked, selDueDate, selResolved, selReopened, selDepartment, selProductType, selProductionTicket, selCombination, selCustomerName, selClientName, selProjectManager, selProjectPool, selInfraIssueType, selTicketCategory, selBreached, selOverdue, selProductTypeBucket, text]);
 
   /* fetch issues — all filtering done server-side for accuracy.
      Short (150ms) debounce -- NOT the old flat 400ms, which made every
@@ -1964,6 +1982,7 @@ export default function FiltersPage() {
     setSelWorked(c.workedRange || '');
     setSelDueDate(c.dueDateRange || '');
     setSelResolved(c.resolvedRange || '');
+    setSelReopened(c.reopenedRange || '');
     setSelDepartment(c.department || '');
     setSelProductType(c.productType || []);
     setSelProductionTicket(c.productionTicket || []);
@@ -1981,7 +2000,7 @@ export default function FiltersPage() {
     const implied: [boolean, string][] = [
       [!!c.reporters?.length, 'reporter'], [!!c.priorities?.length, 'priority'],
       [!!c.createdRange, 'created'], [!!c.updatedRange, 'updated'], [!!c.workedRange, 'worked'],
-      [!!c.dueDateRange, 'dueDate'], [!!c.resolvedRange, 'resolved'], [!!c.department, 'department'],
+      [!!c.dueDateRange, 'dueDate'], [!!c.resolvedRange, 'resolved'], [!!c.reopenedRange, 'reopened'], [!!c.department, 'department'],
       [!!c.productType?.length, 'productType'], [!!c.productionTicket?.length, 'productionTicket'],
       [!!c.combination, 'combination'], [!!c.customerName?.length, 'customerName'],
       [!!c.clientName?.length, 'clientName'], [!!c.projectManager?.length, 'projectManager'],
@@ -2030,6 +2049,7 @@ export default function FiltersPage() {
     ...(selWorked ? { workedRange: selWorked } : {}),
     ...(selDueDate ? { dueDateRange: selDueDate } : {}),
     ...(selResolved ? { resolvedRange: selResolved } : {}),
+    ...(selReopened ? { reopenedRange: selReopened } : {}),
     ...(selDepartment ? { department: selDepartment } : {}),
     ...(selProductType.length ? { productType: selProductType } : {}),
     ...(selProductionTicket.length ? { productionTicket: selProductionTicket } : {}),
@@ -2514,6 +2534,12 @@ export default function FiltersPage() {
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Resolved date" selected={selResolved} onChange={setSelResolved} />
                 <button onClick={() => toggleExtra('resolved')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+              </div>
+            )}
+            {activeExtras.includes('reopened') && (
+              <div className="flex items-center gap-1">
+                <DateDropBtn label="Reopened date" selected={selReopened} onChange={setSelReopened} />
+                <button onClick={() => toggleExtra('reopened')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
           </div>

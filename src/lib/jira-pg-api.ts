@@ -1208,6 +1208,9 @@ async function isQueueAdminForDept(spaceKey: string, department: string | null |
 // notifications all behave identically to a manual reopen.
 
 const REOPEN_NAME_RE = /^re-?open(ed)?$/i;
+// The same names, as a Postgres case-insensitive regex (~*) over
+// issue_history."newValue" -- used by the Filters page's Reopened date.
+const REOPEN_HISTORY_RE_SQL = '^\\s*re-?open(ed)?\\s*$';
 const DEFAULT_REOPEN_QUEUE_STATUS = { id: 'qst_reopen', name: 'Reopen', color: '#8B5CF6', category: 'in_progress' };
 
 // Synthetic PATCH requests made by triggerAutoReopen. Membership (not a body
@@ -8409,6 +8412,13 @@ async function _handleJiraPgApi(
     // shape as createdRange/updatedRange above.
     const dueDateRange  = url.searchParams.get('dueDateRange');
     const resolvedRange = url.searchParams.get('resolvedRange');
+    // "Reopened date": tickets that moved into a Reopen/Reopened status within
+    // the range, whatever their status is now -- read from the status History
+    // (issue_history), since a reopened ticket usually moves on to In
+    // Progress etc. and its current status no longer says it was reopened.
+    // An extra AND filter (like Due Date), not part of the Created/Updated/
+    // Resolved union: "reopened in this window" is the question being asked.
+    const reopenedRange = url.searchParams.get('reopenedRange');
     // Opt-in: attaches inProgressHrs (hours actually spent in an "In
     // Progress"-type status, not total ticket age) to every returned issue --
     // requires an extra issue_history query, so only paid by callers that
@@ -8773,6 +8783,15 @@ async function _handleJiraPgApi(
     if (dueDateRange) {
       const { from, to } = parseDateRange(dueDateRange);
       where.dueDate = { gte: from, lte: to };
+    }
+    if (reopenedRange) {
+      const { from, to } = parseDateRange(reopenedRange);
+      const reopenedRows = await pool.query(
+        `SELECT DISTINCT h."issueId" FROM issue_history h
+         WHERE h.field = 'status' AND h."newValue" ~* $1 AND h."createdAt" >= $2 AND h."createdAt" <= $3`,
+        [REOPEN_HISTORY_RE_SQL, from, to],
+      );
+      where.AND = [...(Array.isArray(where.AND) ? (where.AND as any[]) : []), { id: { in: reopenedRows.rows.map((r: any) => r.issueId) } }];
     }
 
     // Custom text field filters Ã¢â‚¬â€ support comma-separated multi-select values
@@ -9592,7 +9611,7 @@ async function _handleJiraPgApi(
           // Created/Updated/Status. Confirmed for real: Queue: Migration +
           // Resolved date: Sep 2026 undercounted resolved tickets for
           // exactly this reason.
-          const broadenIt = (createdRange || updatedRange || dueDateRange || resolvedRange || statusParam) && queueMembersOnlyParam;
+          const broadenIt = (createdRange || updatedRange || dueDateRange || resolvedRange || reopenedRange || statusParam) && queueMembersOnlyParam;
           // reason != 'passed': a 'passed' row only means someone in this dept
           // routed the ticket onward (or was auto-credited as the assignee at
           // the time of a move with no assignee yet) -- not that they did any
@@ -9961,6 +9980,14 @@ async function _handleJiraPgApi(
         deptExtraParams.push(from, to);
         deptParamIdx += 2;
       }
+      // Reopened date -- see reopenedRange's declaration.
+      if (reopenedRange) {
+        const { from, to } = parseDateRange(reopenedRange);
+        deptExtraClauses.push(`EXISTS (SELECT 1 FROM issue_history rh WHERE rh."issueId" = i.id AND rh.field = 'status'
+          AND rh."newValue" ~* $${deptParamIdx} AND rh."createdAt" >= $${deptParamIdx + 1} AND rh."createdAt" <= $${deptParamIdx + 2})`);
+        deptExtraParams.push(REOPEN_HISTORY_RE_SQL, from, to);
+        deptParamIdx += 3;
+      }
       const deptExtraSql = deptExtraClauses.map((c) => `AND ${c}`).join('\n');
 
       // "Worked" range (see workedRange declaration above) -- built here, after
@@ -10117,7 +10144,7 @@ async function _handleJiraPgApi(
       // long comment above). Confirmed for real: Queue: Migration +
       // Resolved date: Sep 2026 undercounted resolved tickets for exactly
       // this reason before this was added.
-      const updatedDeptMatchSql = (updatedRange || resolvedRange || dueDateRange) && queueMembersOnlyParam && !workedDeptMatchSql
+      const updatedDeptMatchSql = (updatedRange || resolvedRange || reopenedRange || dueDateRange) && queueMembersOnlyParam && !workedDeptMatchSql
         ? queueUpdatedDeptMatchSql(deptMemberIdsParamIdx, deptDoneClause)
         : null;
       // A selected Status filter can name a "Routed to X"/"Waiting for X"
