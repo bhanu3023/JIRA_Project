@@ -1,6 +1,6 @@
 /**
  * The Migration board (L1BOAR) requires every ticket description to carry
- * these 9 headings, and they must never be editable/removable by anyone
+ * these 8 headings, and they must never be editable/removable by anyone
  * (agents, reporters, or admins) once inserted -- not at creation, and not
  * later while the ticket moves between queues.
  *
@@ -24,7 +24,6 @@ export const MIGRATION_DESCRIPTION_HEADINGS = [
   'Screenshots',
   'Source and Destination Comparison and Findings',
   'Metabase Results',
-  'Postman Results',
   'Grafana Results',
   'Workspace Ids',
   'Server Url',

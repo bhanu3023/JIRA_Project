@@ -54,7 +54,7 @@ const DEFAULT_QUEUE_STATUSES: WorkflowStatus[] = [
 // headers, lists, pasted images, links -- everything), and its placeholder
 // is the editor's own native one (a safe, already-proven mechanism, since
 // there's nothing before a lone top-level empty editor to merge into).
-// All nine are concatenated into one HTML string for the single
+// All eight are concatenated into one HTML string for the single
 // `description` field on submit -- no new database columns.
 const MIGRATION_SECTION_LABELS = [
   'Issue Reported',
@@ -62,7 +62,6 @@ const MIGRATION_SECTION_LABELS = [
   'Screenshots',
   'Source and Destination Comparison and Findings',
   'Metabase Results',
-  'Postman Results',
   'Grafana Results',
   'Workspace Ids',
   'Server Url',
