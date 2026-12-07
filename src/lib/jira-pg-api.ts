@@ -17,6 +17,7 @@ import { INTERNAL_JOB_SECRET } from '@/lib/internal-job-secret';
 import { handleKbApi, kbSchemaReady, rerouteKbApprovals } from '@/lib/kb-api';
 import { handleTestRepoApi, isQaQueueMember } from '@/lib/test-repo-api';
 import { handleSavedFiltersApi } from '@/lib/saved-filters-api';
+import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict } from '@/lib/sanity-sla';
 import { resolveMcpAccessToken, isMcpAllowedRequest, ensureMcpTables } from '@/lib/mcp/store';
 import sanitizeHtml from 'sanitize-html';
 
@@ -208,6 +209,31 @@ async function userCanViewWorklog(userId: string | null): Promise<boolean> {
   } catch { return false; }
 }
 
+// Same narrow, additive-grant pattern as can_view_mbr above, for Reports.
+async function userCanViewReports(userId: string | null): Promise<boolean> {
+  if (!userId) return false;
+  try {
+    const row = await pool.query(`SELECT can_view_reports FROM users WHERE id = $1`, [userId]);
+    return !!row.rows[0]?.can_view_reports;
+  } catch { return false; }
+}
+
+// Test Repository access = an explicit grant OR the existing QA-queue
+// membership check (isQaQueueMember) this app already enforced -- OR'd so a
+// current QA member's access never changes, this column only adds a way to
+// grant someone outside that queue.
+async function userCanViewTestRepo(userId: string | null, isAdmin: boolean): Promise<boolean> {
+  if (!userId) return false;
+  if (isAdmin) return true;
+  try {
+    const [row, qaMember] = await Promise.all([
+      pool.query(`SELECT can_view_test_repo FROM users WHERE id = $1`, [userId]),
+      isQaQueueMember(userId),
+    ]);
+    return !!row.rows[0]?.can_view_test_repo || qaMember;
+  } catch { return false; }
+}
+
 // Whether userId may view a given space's tickets -- true for a member of
 // that space (any role: admin/manager/member/viewer/lead/shift_lead/agent),
 // false otherwise. Every real app user is an internal employee account (no
@@ -298,6 +324,39 @@ pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_worklog BOOLEAN 
 // outside the office/VPN network (see isOfficeIp/OFFICE_ALLOWED_IPS below).
 // Everyone else stays restricted to the office network by default.
 pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS can_access_anywhere BOOLEAN DEFAULT FALSE`).catch(() => {});
+// Same narrow additive-grant pattern as can_view_mbr/can_view_worklog above,
+// for Reports and Test Repository -- by explicit request, these two (plus
+// MBR, which already had can_view_mbr) move from "hidden from the sidebar
+// entirely if you can't see it" to "always shown, but locked with a Request
+// Access button if you don't have the grant." can_view_test_repo is OR'd
+// with the existing QA-queue-membership check (isQaQueueMember) rather than
+// replacing it, so current QA members keep their access unchanged -- this
+// column only adds a way to grant someone outside that queue. Both default
+// FALSE: on deploy, Reports (previously open to every logged-in user with
+// zero gating) and Test Repository (for anyone not already a QA-queue
+// member) lock for everyone except admins until individually granted --
+// confirmed as the intended behavior, not a regression to fix later.
+pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_reports BOOLEAN DEFAULT FALSE`).catch(() => {});
+pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_test_repo BOOLEAN DEFAULT FALSE`).catch(() => {});
+// Self-service request flow for the three locked sections above: a user
+// without access sees a lock screen with a "Request Access" button instead
+// of the section just disappearing; this table is what that button writes
+// to, and what the admin's Access Requests tab (previously a hardcoded "No
+// pending access requests" placeholder with nothing behind it) now reads
+// from. One row per request; a user can have at most one PENDING row per
+// section (enforced at the request-creation site, not a DB constraint,
+// since a resolved row for the same section must be allowed to exist
+// alongside a new pending one after a re-request).
+pool.query(`CREATE TABLE IF NOT EXISTS access_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  section TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_at TIMESTAMPTZ DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ,
+  resolved_by_id TEXT,
+  resolved_by_name TEXT
+)`).catch(() => {});
 
 // Deleted-ticket trash: DELETE /issues/:key used to be a genuine hard
 // delete with no way to get a ticket back -- a production ticket got
@@ -1211,6 +1270,9 @@ async function runMonitorAgentScan(): Promise<{ slaNotified: number; dueDateNoti
        LEFT JOIN statuses s ON i."statusId" = s.id
        LEFT JOIN users a ON a.id = i."assigneeId"
        WHERE i.dept_sla_started_at IS NOT NULL
+         -- Sanity tickets and their bug subtasks run on their own Sanity clocks
+         -- (sanity-sla.ts), not these department policies -- skip them here.
+         AND LOWER(TRIM(COALESCE(i."ticketCategory", ''))) <> 'sanity'
          AND (s.category IS NULL OR s.category != 'done')
        LIMIT 2000`
     );
@@ -1902,6 +1964,88 @@ async function runMigration15MinWarningScan(): Promise<{ notified: number }> {
   return results;
 }
 
+// Sanity SLA 1-hour warning, by explicit request (2026-12-01). The general
+// SLA warning scan above skips Sanity tickets entirely (they run on their own
+// clocks in sanity-sla.ts, not department policies), so this is their only
+// alert. Only two of the six Sanity clocks warn, one hour before they run
+// out: the main ticket's QA clock (6h) and a bug subtask's Dev clock (3h).
+// Overall, Infra, Migration and the QA re-test clock send nothing, and a
+// breach itself still only shows red in Filters. A paused clock (QA while a
+// Blocker is open, Dev while the bug is with another team) never warns.
+// Each clock warns at most once per ticket -- dedup + audit trail via the
+// ticket's History, same as the Migration 15-min warning above. The marker
+// must not contain "breached": several readers match that word in 'sla'
+// History entries. Goes to the assignee, or the reporter if unassigned.
+const SANITY_WARN_CLOCKS: Record<string, string> = { sanity_qa: 'QA', sanity_bug_dev: 'Dev' };
+const SANITY_WARN_MS = 60 * 60 * 1000;
+
+async function runSanityWarningScan(): Promise<{ notified: number }> {
+  const results = { notified: 0 };
+  try {
+    const active = await pool.query(
+      `SELECT i.*, s.category AS status_category
+       FROM issues i
+       LEFT JOIN statuses s ON i."statusId" = s.id
+       WHERE LOWER(TRIM(COALESCE(i."ticketCategory", ''))) = 'sanity'
+         AND i."resolvedAt" IS NULL
+         AND (s.category IS NULL OR s.category != 'done')
+         AND (i."parentKey" IS NULL OR i.sanity_bug_type IS NOT NULL)
+       LIMIT 2000`
+    );
+    const spaceRowCache: Record<string, { key: string; name: string } | null> = {};
+    for (const row of active.rows) {
+      const instances = await computeSanitySlaInstances(row, false).catch(() => null);
+      if (!instances) continue;
+      for (const inst of instances) {
+        const label = SANITY_WARN_CLOCKS[inst.policyId];
+        if (!label || inst.isPaused || inst.isCompleted || inst.isBreached) continue;
+        const msLeft = new Date(inst.dueTime).getTime() - Date.now();
+        if (msLeft <= 0 || msLeft > SANITY_WARN_MS) continue;
+
+        const marker = `Sanity ${label} SLA 1-hour warning sent`;
+        const already = await (db as any).issueHistory.findFirst({
+          where: { issueId: row.id, field: 'sla', newValue: { startsWith: marker } },
+          select: { id: true },
+        }).catch(() => null);
+        if (already) continue;
+
+        const key = row.cf_key || row.key;
+        const minsLeft = Math.ceil(msLeft / 60_000);
+        const recipientId = row.assigneeId || row.reporterId;
+        if (!recipientId) continue;
+        const user = await db.user.findUnique({ where: { id: recipientId }, select: { email: true, firstName: true, lastName: true } }).catch(() => null);
+        await notifyUsers([recipientId], null, {
+          type: 'SLA_BREACH',
+          title: `Sanity ${label} SLA breaching in ${minsLeft} min: ${key}`,
+          message: `${inst.policyName} will run out in ${minsLeft} minutes for: ${row.summary || key}`,
+          issueKey: key,
+        });
+        try {
+          if (!(row.spaceId in spaceRowCache)) {
+            spaceRowCache[row.spaceId] = await db.space.findUnique({ where: { id: row.spaceId }, select: { key: true, name: true } });
+          }
+          const spaceRow = spaceRowCache[row.spaceId];
+          if (spaceRow && user?.email) {
+            await notifySLABreach({
+              issueKey: key,
+              issueSummary: row.summary || key,
+              spaceKey: spaceRow.key,
+              spaceName: spaceRow.name,
+              slaName: inst.policyName,
+              minsLeft,
+              assigneeEmails: [user.email],
+            }).catch(() => {});
+          }
+        } catch { /* non-critical */ }
+        const who = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.email || 'recipient';
+        await logSlaHistory(null, row.id, `${marker} (${who})`);
+        results.notified++;
+      }
+    }
+  } catch (e: any) { console.error('[MonitorAgent:Sanity1h]', e?.message); }
+  return results;
+}
+
 // Server-side singleton scheduler. This used to be triggered from every open browser tab
 // (Header.tsx polled it on mount, then every 5 minutes) — with N staff members having the
 // app open at once, N copies of this scan ran concurrently every 5 minutes, each looping
@@ -1916,12 +2060,14 @@ async function runMigration15MinWarningScan(): Promise<{ notified: number }> {
 // deliberately NOT dropped all the way to 5s, which would have been 60x and
 // risked reintroducing the exact "everything feels slow" problem this same
 // singleton fix exists to avoid.
-if (!globalThis.__monitorAgentInterval) {
+if (!globalThis.__monitorAgentInterval && process.env.DISABLE_BACKGROUND_JOBS !== 'true') {
   runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] initial run failed:', e?.message));
   runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] initial run failed:', e?.message));
+  runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] initial run failed:', e?.message));
   globalThis.__monitorAgentInterval = setInterval(() => {
     runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] scheduled run failed:', e?.message));
     runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] scheduled run failed:', e?.message));
+    runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] scheduled run failed:', e?.message));
   }, 30 * 1000);
 }
 
@@ -2192,6 +2338,11 @@ function formatUser(u: {
     // callers correctly default to false rather than throwing.
     canViewMbr: !!(u as any).can_view_mbr,
     canViewWorklog: !!(u as any).can_view_worklog,
+    // Same "only present when the caller merged it in" rule as canViewMbr --
+    // merged into auth/me (computed per-request, test repo OR's in live
+    // QA-queue membership) and into GET /users (the raw columns only).
+    canViewReports: !!(u as any).can_view_reports,
+    canViewTestRepo: !!(u as any).can_view_test_repo,
     // Same "only present when the caller merged it in" rule as canViewMbr
     // above -- GET /users (the User Management list) merges this in for
     // every row itself, unlike canViewMbr/canViewWorklog which only ever
@@ -3007,7 +3158,10 @@ async function enrichSlaWithInProgressTime(issueId: string, slaInstances: any[])
     // time (not a sum) so overlapping in-progress-status time and a
     // worklog entry logged during that same stretch don't double-count the
     // same work twice.
-    const deptKey = (s.deptName || '').trim().toLowerCase();
+    // Sanity cards carry no deptName (deptName drives the department-perspective
+    // filter in SlaPanel) -- their queue is in sanityBadge instead ("Dev"/"QA";
+    // "Any queue" for the Overall clock, which matches no worklog department).
+    const deptKey = (s.deptName || s.sanityBadge || '').trim().toLowerCase();
     const worklogMs = deptKey
       ? worklogRows
           .filter((w: any) => (w.department || '').trim().toLowerCase() === deptKey)
@@ -3355,6 +3509,12 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
     const deptLogEntryForResolvedCheck = deptLogKeyForResolvedCheck ? deptSlaLogForResolvedCheck[deptLogKeyForResolvedCheck] : null;
     const deptClockGenuinelyStopped = !deptLogEntryForResolvedCheck || deptLogEntryForResolvedCheck.status !== 'running';
     const isResolved = issue.status?.category === 'done' || (deptStatusCategory === 'done' && deptClockGenuinelyStopped);
+
+    // Sanity tickets and their bug subtasks use their own clocks (see
+    // sanity-sla.ts) INSTEAD of the department policies below -- by explicit
+    // request. Returns null for every other ticket.
+    const sanityInstances = await computeSanitySlaInstances(issue, isResolved || !!(issue as any).resolvedAt);
+    if (sanityInstances) return sanityInstances;
 
     // By explicit request: editing an SLA policy (e.g. tightening Migration's
     // Medium target from 8h to 6h) was silently changing the breach verdict
@@ -4540,6 +4700,9 @@ function computeSlaBreachedAndOverdue(
   const deptLogEntryForStatus = deptLogKeyForStatus ? deptSlaLogForStatus[deptLogKeyForStatus] : null;
   const deptClockGenuinelyStoppedForStatus = !deptLogEntryForStatus || deptLogEntryForStatus.status !== 'running';
   const isResolved = i.status?.category === 'done' || (deptStatusCategoryForStatus === 'done' && deptClockGenuinelyStoppedForStatus);
+  // Sanity tickets / bug subtasks: their own Sanity clocks, not dept policies.
+  const sanityVerdict = sanityBreachVerdict(i, isResolved, nowMs);
+  if (sanityVerdict) return sanityVerdict;
   // jira_sla_breached (a single per-issue flag imported from Jira's own,
   // separate/legacy SLA field) used to unconditionally seed `breached =
   // true` here, which also SKIPPED the entire live per-policy computation
@@ -4920,6 +5083,7 @@ function formatIssue(issue: any) {
     projectPool: issue.projectPool ?? null,
     infraIssueType: issue.infraIssueType ?? null,
     ticketCategory: issue.ticketCategory ?? null,
+    sanityBugType: issue.sanity_bug_type ?? null,
     comments,
     commentCount: comments.length,
     attachments,
@@ -6530,6 +6694,54 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
 // the buckets add up to the total. No product type, or one that isn't
 // Content/Message/Email, goes under "none" / "other".
 type ProductTypeCounts = { content: number; message: number; email: number; multiple: number; other: number; none: number };
+// SQL equivalent of bucketProductTypes' per-row classification, so clicking
+// one of the Filters page's Content/Message/Email/Multiple/Other/No product
+// type chips (see the GET /issues `productTypeBucket` param below) returns
+// exactly the tickets counted under that chip -- previously those chips were
+// purely informational with nothing to click. ILIKE-contains rather than an
+// exact comma-split count (what bucketProductTypes does in JS) since this
+// runs as a WHERE clause, not a per-row scan -- the one edge case that can
+// disagree is a stored value with stray/trailing comma noise and nothing
+// real after it (JS would drop the empty segment and call it a single type;
+// ILIKE '%,%' would call it "multiple") -- a minor, rare mismatch accepted
+// for staying in plain parameterized SQL/Prisma instead of a raw expression
+// per branch.
+function productTypeBucketSql(bucket: string, paramIdx: number): { clause: string; params: any[] } | null {
+  const col = `i."productType"`;
+  switch (bucket) {
+    case 'content': return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%content%'] };
+    case 'message': return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%message%'] };
+    case 'email':   return { clause: `(${col} ILIKE $${paramIdx} AND ${col} NOT ILIKE '%,%')`, params: ['%email%'] };
+    case 'multiple': return { clause: `${col} ILIKE '%,%'`, params: [] };
+    case 'none':    return { clause: `(${col} IS NULL OR TRIM(${col}) = '')`, params: [] };
+    case 'other':   return {
+      clause: `(${col} IS NOT NULL AND TRIM(${col}) <> '' AND ${col} NOT ILIKE '%,%' AND ${col} NOT ILIKE '%content%' AND ${col} NOT ILIKE '%message%' AND ${col} NOT ILIKE '%email%')`,
+      params: [],
+    };
+    default: return null;
+  }
+}
+// Same classification, as a Prisma `where` fragment -- used by the one
+// branch (the general, non-dept-scoped issues query) that builds its WHERE
+// through Prisma's object syntax instead of raw SQL.
+function productTypeBucketPrisma(bucket: string): Record<string, unknown> | null {
+  const notContains = (s: string) => ({ NOT: { productType: { contains: s, mode: 'insensitive' as const } } });
+  switch (bucket) {
+    case 'content': return { AND: [{ productType: { contains: 'content', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'message': return { AND: [{ productType: { contains: 'message', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'email':   return { AND: [{ productType: { contains: 'email', mode: 'insensitive' as const } }, notContains(',')] };
+    case 'multiple': return { productType: { contains: ',' } };
+    case 'none':    return { OR: [{ productType: null }, { productType: '' }] };
+    case 'other':   return {
+      AND: [
+        { productType: { not: null } },
+        { NOT: { productType: '' } },
+        notContains(','), notContains('content'), notContains('message'), notContains('email'),
+      ],
+    };
+    default: return null;
+  }
+}
 function bucketProductTypes(rows: Array<[string | null | undefined, number]>): ProductTypeCounts {
   const counts: ProductTypeCounts = { content: 0, message: 0, email: 0, multiple: 0, other: 0, none: 0 };
   for (const [raw, n] of rows) {
@@ -6554,7 +6766,31 @@ export async function handleJiraPgApi(
   method: string,
 ): Promise<NextResponse> {
   try {
-    return await _handleJiraPgApi(req, segments, method);
+    // Sanity SLA: every write to a ticket (create / any PATCH path / delete)
+    // re-syncs that ticket's Sanity clocks and its parent's, here in one place
+    // instead of inside each of the many status/department code paths.
+    // A delete has to look the parent up BEFORE the ticket is gone.
+    const isIssueWrite = method !== 'GET' && segments[0] === 'issues';
+    let sanityPreParent: string | null = null;
+    if (isIssueWrite && method === 'DELETE' && segments.length === 2) {
+      sanityPreParent = await sanityParentKeyOf(segments[1]);
+    }
+    const res = await _handleJiraPgApi(req, segments, method);
+    if (isIssueWrite && res.status < 400) {
+      try {
+        let keys: string[] = [];
+        if (segments.length === 1 && method === 'POST') {
+          const created = await res.clone().json().catch(() => null);
+          if (created?.key) keys = [String(created.key)];
+        } else if (segments.length >= 2 && method !== 'DELETE') {
+          keys = [segments[1]];
+        }
+        if (keys.length || sanityPreParent) await syncSanityForKeys(keys, [sanityPreParent]);
+      } catch (e: any) {
+        console.error('[SanitySLA] post-request sync failed:', e?.message || e);
+      }
+    }
+    return res;
   } catch (err: any) {
     const isDev = process.env.NODE_ENV === 'development';
     const isDbDown = err?.code === 'ECONNREFUSED' || err?.message?.includes('ECONNREFUSED') || err?.message?.includes('connect') || err?.message?.includes('prisma');
@@ -6822,6 +7058,8 @@ async function _handleJiraPgApi(
         can_view_mbr: await userCanViewMbr(userId),
         can_view_worklog: await userCanViewWorklog(userId),
         can_access_test_repo: dbUser.role === 'admin' || await isQaQueueMember(userId),
+        can_view_reports: await userCanViewReports(userId),
+        can_view_test_repo: await userCanViewTestRepo(userId, dbUser.role === 'admin'),
       } as any));
     } catch { /* DB unreachable -- fall through to dev fallback below */ }
     if (process.env.NODE_ENV === 'development') {
@@ -6964,20 +7202,36 @@ async function _handleJiraPgApi(
     // All authenticated users can list users (needed for queue member search)
     const [users, statusRows] = await Promise.all([
       db.user.findMany({ orderBy: { firstName: 'asc' } }),
-      kbSchemaReady.then(() => pool.query(`SELECT id, status, manager_ids, can_access_anywhere FROM users`))
+      kbSchemaReady.then(() => pool.query(`SELECT id, status, manager_ids, can_access_anywhere, can_view_reports, can_view_test_repo, can_view_mbr FROM users`))
         .catch(() => pool.query(`SELECT id, status FROM users`))
         .catch(() => ({ rows: [] as any[] })),
     ]);
     const statusMap: Record<string, string> = {};
     const managerMap: Record<string, string[]> = {};
     const accessMap: Record<string, boolean> = {};
-    for (const r of statusRows.rows) { statusMap[r.id] = r.status; managerMap[r.id] = r.manager_ids || []; accessMap[r.id] = !!r.can_access_anywhere; }
+    // Raw grant columns for the three lockable sections (Reports, Test
+    // Repository, MBR) -- shown in the User Management table's per-user "..."
+    // menu so an admin can see/toggle them without opening each user
+    // individually. Test Repository's table column is the grant only, NOT
+    // OR'd with live QA-queue membership here (unlike auth/me's own
+    // computed canViewTestRepo) -- this list is read dozens of times for
+    // unrelated reasons (queue member search) and doesn't need a QA-queue
+    // lookup per row; the toggle in the UI reflects (and only ever writes)
+    // the explicit grant.
+    const sectionAccessMap: Record<string, { reports: boolean; testRepo: boolean; mbr: boolean }> = {};
+    for (const r of statusRows.rows) {
+      statusMap[r.id] = r.status;
+      managerMap[r.id] = r.manager_ids || [];
+      accessMap[r.id] = !!r.can_access_anywhere;
+      sectionAccessMap[r.id] = { reports: !!r.can_view_reports, testRepo: !!r.can_view_test_repo, mbr: !!r.can_view_mbr };
+    }
     return json(users.map(u => ({
       ...formatUser(u),
       status: statusMap[u.id] || (u.isActive ? 'active' : 'inactive'),
       // Who approves this user's KB articles (raw column, added in kb-api.ts).
       managerIds: managerMap[u.id] || [],
       canAccessAnywhere: accessMap[u.id] || false,
+      sectionAccess: sectionAccessMap[u.id] || { reports: false, testRepo: false, mbr: false },
     })));
   }
 
@@ -7041,12 +7295,31 @@ async function _handleJiraPgApi(
       if (!isAdmin) return json({ error: 'Only admins can change remote access' }, 403);
       canAccessAnywhere = Boolean(body.canAccessAnywhere);
     }
+    // Per-section grants for the three lockable sections (Reports, Test
+    // Repository, MBR) -- same narrow, additive-grant pattern as
+    // canAccessAnywhere above, set from the User Management table's
+    // per-user "..." menu.
+    let sectionGrants: { reports?: boolean; testRepo?: boolean; mbr?: boolean } | undefined;
+    if (body.sectionAccess !== undefined) {
+      if (!isAdmin) return json({ error: 'Only admins can change section access' }, 403);
+      const sa = (body.sectionAccess || {}) as Record<string, unknown>;
+      sectionGrants = {
+        ...(sa.reports !== undefined ? { reports: Boolean(sa.reports) } : {}),
+        ...(sa.testRepo !== undefined ? { testRepo: Boolean(sa.testRepo) } : {}),
+        ...(sa.mbr !== undefined ? { mbr: Boolean(sa.mbr) } : {}),
+      };
+    }
     try {
       const user = Object.keys(data).length
         ? await db.user.update({ where: { id }, data })
         : await db.user.findUniqueOrThrow({ where: { id } });
       if (canAccessAnywhere !== undefined) {
         await pool.query(`UPDATE users SET can_access_anywhere=$1 WHERE id=$2`, [canAccessAnywhere, id]);
+      }
+      if (sectionGrants) {
+        if (sectionGrants.reports !== undefined) await pool.query(`UPDATE users SET can_view_reports=$1 WHERE id=$2`, [sectionGrants.reports, id]);
+        if (sectionGrants.testRepo !== undefined) await pool.query(`UPDATE users SET can_view_test_repo=$1 WHERE id=$2`, [sectionGrants.testRepo, id]);
+        if (sectionGrants.mbr !== undefined) await pool.query(`UPDATE users SET can_view_mbr=$1 WHERE id=$2`, [sectionGrants.mbr, id]);
       }
       const extra = canAccessAnywhere !== undefined ? { canAccessAnywhere } : {};
       if (managerIds !== undefined) {
@@ -7076,6 +7349,76 @@ async function _handleJiraPgApi(
     } catch {
       return json({ error: 'User not found' }, 404);
     }
+  }
+
+  // ─── Access requests: self-service "Request Access" for the three locked
+  // sections (reports / test_repo / mbr) -- see the access_requests table
+  // comment above for why. ──────────────────────────────────────────────
+  const ACCESS_SECTIONS = new Set(['reports', 'test_repo', 'mbr']);
+
+  if (path === 'access-requests' && method === 'GET') {
+    if (!userId) return json({ error: 'Unauthorized' }, 401);
+    // Admins see every pending request (what the Access Requests tab
+    // lists); anyone else only ever sees their own, so the locked page can
+    // show "Request sent, waiting for approval" instead of the button.
+    const rows = isAdmin
+      ? await pool.query(
+          `SELECT ar.*, u."firstName", u."lastName", u.email
+           FROM access_requests ar JOIN users u ON u.id = ar.user_id
+           WHERE ar.status = 'pending'
+           ORDER BY ar.requested_at ASC`,
+        )
+      : await pool.query(`SELECT * FROM access_requests WHERE user_id = $1 ORDER BY requested_at DESC`, [userId]);
+    return json(rows.rows.map((r: any) => ({
+      id: r.id,
+      userId: r.user_id,
+      userName: r.firstName ? `${r.firstName} ${r.lastName || ''}`.trim() : undefined,
+      userEmail: r.email,
+      section: r.section,
+      status: r.status,
+      requestedAt: r.requested_at,
+      resolvedAt: r.resolved_at,
+      resolvedByName: r.resolved_by_name,
+    })));
+  }
+
+  if (path === 'access-requests' && method === 'POST') {
+    if (!userId) return json({ error: 'Unauthorized' }, 401);
+    const body = await readJson(req);
+    const section = String(body.section || '');
+    if (!ACCESS_SECTIONS.has(section)) return json({ error: 'Unknown section' }, 400);
+    // Idempotent: re-requesting while one's already pending just returns
+    // that same row instead of creating a duplicate.
+    const existing = await pool.query(
+      `SELECT * FROM access_requests WHERE user_id = $1 AND section = $2 AND status = 'pending' LIMIT 1`,
+      [userId, section],
+    );
+    if (existing.rows[0]) return json({ id: existing.rows[0].id, status: 'pending', alreadyPending: true });
+    const id = rid();
+    await pool.query(
+      `INSERT INTO access_requests (id, user_id, section, status) VALUES ($1, $2, $3, 'pending')`,
+      [id, userId, section],
+    );
+    return json({ id, status: 'pending' });
+  }
+
+  const accessRequestResolve = path.match(/^access-requests\/([^/]+)\/(approve|deny)$/);
+  if (accessRequestResolve && method === 'POST') {
+    if (!isAdmin) return json({ error: 'Forbidden' }, 403);
+    const [, reqId, action] = accessRequestResolve;
+    const row = (await pool.query(`SELECT * FROM access_requests WHERE id = $1`, [reqId])).rows[0];
+    if (!row) return json({ error: 'Not found' }, 404);
+    const resolver = userId ? await db.user.findUnique({ where: { id: userId } }) : null;
+    const resolverName = resolver ? `${resolver.firstName} ${resolver.lastName || ''}`.trim() : null;
+    await pool.query(
+      `UPDATE access_requests SET status = $1, resolved_at = NOW(), resolved_by_id = $2, resolved_by_name = $3 WHERE id = $4`,
+      [action === 'approve' ? 'approved' : 'denied', userId, resolverName, reqId],
+    );
+    if (action === 'approve') {
+      const column = row.section === 'reports' ? 'can_view_reports' : row.section === 'test_repo' ? 'can_view_test_repo' : 'can_view_mbr';
+      await pool.query(`UPDATE users SET ${column} = TRUE WHERE id = $1`, [row.user_id]);
+    }
+    return json({ ok: true });
   }
 
   // Ã¢â€â‚¬Ã¢â€â‚¬ Spaces Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
@@ -8023,6 +8366,10 @@ async function _handleJiraPgApi(
     const projectManagerParam = url.searchParams.get('projectManager');
     const workTypeParam       = url.searchParams.get('workType');
     const productTypeParam    = url.searchParams.get('productType');
+    // Clicking one of the Filters page's Content/Message/Email/Multiple/
+    // Other/No product type chips -- see productTypeBucketSql/
+    // productTypeBucketPrisma above.
+    const productTypeBucketParam = url.searchParams.get('productTypeBucket');
     const productionTicketParam = url.searchParams.get('productionTicket');
     const combinationParam    = url.searchParams.get('combination');
     const projectPoolParam    = url.searchParams.get('projectPool');
@@ -8382,6 +8729,13 @@ async function _handleJiraPgApi(
         (where.AND as any[]).push({ OR: ptOr });
       }
     }
+    if (productTypeBucketParam) {
+      const bucketWhere = productTypeBucketPrisma(productTypeBucketParam);
+      if (bucketWhere) {
+        if (!where.AND) where.AND = [];
+        (where.AND as any[]).push(bucketWhere);
+      }
+    }
     applyMultiField(productionTicketParam, 'productionTicket');
     applyMultiField(combinationParam,    'combination');
     applyMultiField(projectPoolParam,    'projectPool');
@@ -8656,6 +9010,13 @@ async function _handleJiraPgApi(
               sentExtraClauses.push(`i."productType" ILIKE ANY($${sentParamIdx}::text[])`);
               sentExtraParams.push(ptVals.map((v) => `%${v}%`));
               sentParamIdx++;
+            }
+          }
+          if (productTypeBucketParam) {
+            const bucket = productTypeBucketSql(productTypeBucketParam, sentParamIdx);
+            if (bucket) {
+              sentExtraClauses.push(bucket.clause);
+              for (const p of bucket.params) { sentExtraParams.push(p); sentParamIdx++; }
             }
           }
           const sentSimpleTextFields: [string | null, string][] = [
@@ -9399,6 +9760,13 @@ async function _handleJiraPgApi(
           deptExtraClauses.push(listItemSql('productType', deptParamIdx));
           deptExtraParams.push(ptVals.map((v) => v.toLowerCase()));
           deptParamIdx++;
+        }
+      }
+      if (productTypeBucketParam) {
+        const bucket = productTypeBucketSql(productTypeBucketParam, deptParamIdx);
+        if (bucket) {
+          deptExtraClauses.push(bucket.clause);
+          for (const p of bucket.params) { deptExtraParams.push(p); deptParamIdx++; }
         }
       }
       // The custom text-field filters (Combination, etc.) were never layered
@@ -10898,6 +11266,15 @@ async function _handleJiraPgApi(
     }
     if (!issue) return json({ error: 'Failed to generate unique issue key' }, 500);
 
+    // Sanity Bug Type (Blocker / Non-Blocker) -- only meaningful on a subtask;
+    // raw column, Prisma doesn't know it. The Sanity clocks themselves are
+    // started by the post-request sync in handleJiraPgApi.
+    const createSanityBugType = body.parentKey ? normalizeSanityBugType(body.sanityBugType) : null;
+    if (createSanityBugType) {
+      await pool.query(`UPDATE issues SET sanity_bug_type=$1 WHERE id=$2`, [createSanityBugType, issue.id]).catch(() => {});
+      (issue as any).sanity_bug_type = createSanityBugType;
+    }
+
     // Set original_dept and assign next CF key at creation time
     // Hoisted out of the try block below (was declared let inside it, so out
     // of scope where the "issue created" notification email further down
@@ -12113,7 +12490,7 @@ async function _handleJiraPgApi(
       // gap for a ticket with genuinely empty dept_sla_log (nothing else
       // for that fallback to catch it with).
       pool.query(
-        `SELECT current_department, department_assignee_id, dept_sla_started_at, dept_assignees, dept_statuses, dept_sla_log, cf_key, "partnerKey", "resolvedAt", sla_waivers, resolve_override_depts, original_dept, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, ai_suggested_root_cause, ai_suggested_fix_description FROM issues WHERE key = $1 LIMIT 1`,
+        `SELECT current_department, department_assignee_id, dept_sla_started_at, dept_assignees, dept_statuses, dept_sla_log, cf_key, "partnerKey", "resolvedAt", sla_waivers, resolve_override_depts, original_dept, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, ai_suggested_root_cause, ai_suggested_fix_description, sanity_bug_type, sanity_sla FROM issues WHERE key = $1 LIMIT 1`,
         [key]
       ).catch(() => ({ rows: [] as any[] })),
       // Partner-ticket comment merge lookup -- also only needs `key`.
@@ -12184,11 +12561,11 @@ async function _handleJiraPgApi(
         // subtask's row can show which team it actually belongs to, now that
         // it's locked to its creating department for good rather than
         // silently following the parent around.
-        ? pool.query<{ id: string; cf_key: string | null; current_department: string | null }>(
-            `SELECT id, cf_key, current_department FROM issues WHERE id = ANY($1::text[])`,
+        ? pool.query<{ id: string; cf_key: string | null; current_department: string | null; sanity_bug_type?: string | null }>(
+            `SELECT id, cf_key, current_department, sanity_bug_type FROM issues WHERE id = ANY($1::text[])`,
             [childIssues.map(c => c.id)]
           )
-        : Promise.resolve({ rows: [] as { id: string; cf_key: string | null; current_department: string | null }[] }),
+        : Promise.resolve({ rows: [] as { id: string; cf_key: string | null; current_department: string | null; sanity_bug_type?: string | null }[] }),
     ]);
     const summaryMap = new Map(linkedIssues.map(i => [i.key, i]));
     const linkedCfKeyMap = new Map(linkedCfKeys.rows.map(r => [r.key, r.cf_key]));
@@ -12211,6 +12588,7 @@ async function _handleJiraPgApi(
     });
     const childCfKeyMap = new Map(childCfKeys.rows.map(r => [r.id, r.cf_key]));
     const childDeptMap = new Map(childCfKeys.rows.map(r => [r.id, r.current_department]));
+    const childSanityTypeMap = new Map(childCfKeys.rows.map(r => [r.id, r.sanity_bug_type ?? null]));
 
     // Format children
     const children = childIssues.map(c => ({
@@ -12228,6 +12606,7 @@ async function _handleJiraPgApi(
         : null,
       parentKey: key,
       currentDepartment: childDeptMap.get(c.id) ?? null,
+      sanityBugType: childSanityTypeMap.get(c.id) ?? null,
     }));
 
     const attachments = dbAttachments.map((a: any) => ({
@@ -12686,6 +13065,25 @@ async function _handleJiraPgApi(
       } catch { /* fail open on lookup errors, same as the queue-authorization check above */ }
     }
 
+    // Sanity main ticket: can't be closed while any Blocker subtask is still
+    // open (Non-Blockers don't stop it). Applies to everyone, admins included -- it's
+    // a workflow rule, not a permission.
+    {
+      const sanityResolvingViaStatusId = body.statusId !== undefined && body.statusId !== null;
+      const sanityResolvingViaQueue = !!body.queueStatusId && String(body.queueStatusCategory || '') === 'done';
+      if (sanityResolvingViaStatusId || sanityResolvingViaQueue) {
+        let sanityTargetDone = sanityResolvingViaQueue;
+        if (!sanityTargetDone) {
+          const st = await pool.query(`SELECT category FROM statuses WHERE id=$1 LIMIT 1`, [String(body.statusId)]).catch(() => null);
+          sanityTargetDone = st?.rows[0]?.category === 'done';
+        }
+        if (sanityTargetDone) {
+          const reason = await sanityCloseBlockReason(issue.id);
+          if (reason) return json({ error: reason }, 400);
+        }
+      }
+    }
+
     // Mandatory worklog before EVERY status change on a department-queue
     // ticket (Migration, Dev, Infra, QA) -- by explicit request: not just
     // once per department, but every single time the status changes,
@@ -12845,6 +13243,12 @@ async function _handleJiraPgApi(
     if (body.projectPool !== undefined) data.projectPool = body.projectPool === null ? null : String(body.projectPool);
     if (body.infraIssueType !== undefined) data.infraIssueType = body.infraIssueType === null ? null : String(body.infraIssueType);
     if (body.ticketCategory !== undefined) data.ticketCategory = body.ticketCategory === null || body.ticketCategory === '' ? null : String(body.ticketCategory);
+    // Sanity Bug Type (raw column) -- subtasks only. The parent's Sanity QA
+    // clock is re-synced after this request (see handleJiraPgApi).
+    if (body.sanityBugType !== undefined && issue.parentKey) {
+      const sbt = normalizeSanityBugType(body.sanityBugType);
+      await pool.query(`UPDATE issues SET sanity_bug_type=$1 WHERE id=$2`, [sbt, issue.id]).catch(() => {});
+    }
     // Was read by POST /issues (creation) but never by this PATCH handler --
     // the ticket detail page's due-date editor called this endpoint and got
     // a 200 back with no error, but the edit was silently dropped every
@@ -14798,8 +15202,13 @@ async function _handleJiraPgApi(
       params.push(Array.from(members)); n++;
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    // A date range already bounds the result, so return all of it -- a flat
+    // 500 cap silently cut a busy month down to its last ~9 days, in both
+    // the table and the Excel export (which is built from these same rows).
+    // The 1,000,000 is only a safety net; with no range at all keep the old 500.
+    const rowLimit = from || to ? 1000000 : 500;
     const rows = await pool.query(
-      `SELECT * FROM activity_worklogs ${where} ORDER BY "workDate" DESC, "createdAt" DESC LIMIT 500`,
+      `SELECT * FROM activity_worklogs ${where} ORDER BY "workDate" DESC, "createdAt" DESC LIMIT ${rowLimit}`,
       params
     );
     return json(rows.rows);
@@ -19431,6 +19840,21 @@ async function _handleJiraPgApi(
   }
 
   // Ã¢â€â‚¬Ã¢â€â‚¬ SLA routes Ã¢â‚¬â€ persisted to PostgreSQL via raw pg (avoids Prisma cache issues) Ã¢â€â‚¬
+  // Sanity SLA hours (Overall / QA / Bug Dev / Bug Infra / Bug Migration / Bug QA) per space -- see sanity-sla.ts.
+  const sanitySlaMatch = path.match(/^sanity-sla\/([^/]+)$/);
+  if (sanitySlaMatch) {
+    const spRow = await pool.query(`SELECT id FROM spaces WHERE key = $1 LIMIT 1`, [sanitySlaMatch[1].toUpperCase()]);
+    if (!spRow.rows[0]) return json({ error: 'Space not found' }, 404);
+    const spaceId = spRow.rows[0].id;
+    if (method === 'GET') return json(await getSanityHours(spaceId));
+    if (method === 'PUT' || method === 'PATCH') {
+      if (!isAdmin) return json({ error: 'Only admins can change Sanity SLA hours.' }, 403);
+      const body = await readJson(req);
+      return json(await saveSanityHours(spaceId, body || {}));
+    }
+    return json({ error: 'Method not allowed' }, 405);
+  }
+
   const slaListMatch = path.match(/^sla\/([^/]+)$/);
   if (slaListMatch) {
     const spKey = slaListMatch[1].toUpperCase();

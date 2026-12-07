@@ -1,0 +1,247 @@
+/*
+ * Dark-mode retrofit for an app built entirely with hardcoded Tailwind
+ * color utilities (bg-white, text-gray-800, border-gray-200, ...) rather
+ * than semantic/theme tokens -- there was no realistic way to touch every
+ * one of the thousands of call sites across dozens of large page files, so
+ * this instead overrides the SAME class names globally, scoped under
+ * html.dark (stamped by next-themes -- see ThemeProvider.tsx). An
+ * element+class selector (html.dark .bg-white) has higher specificity than
+ * the bare utility class Tailwind generates, so these win regardless of
+ * CSS source order -- no !important needed anywhere in this file.
+ *
+ * Palette: a slate-based scale for surfaces/text/borders (chosen to read
+ * as one coherent dark theme), with the original brand/status hues kept
+ * for colored tints (info/success/error/etc.) but lightened or made
+ * semi-transparent so they still read as "that same badge/alert", just
+ * dark-appropriate. Primary action colors (solid blue buttons, their hover,
+ * white text on them) are deliberately NOT touched -- they already have
+ * enough contrast against a dark page and changing them would make this
+ * app's own brand blue look different depending on theme.
+ *
+ * This covers the classes confirmed (via a full-codebase grep) to be the
+ * overwhelming majority of actual usage -- not literally every utility
+ * class that exists, so an occasional less-common class may still show its
+ * light-mode color. Report anything that still looks wrong and it gets
+ * added here the same way.
+ */
+
+/* ---- Surfaces (backgrounds) ---- */
+html.dark .bg-white { background-color: #1e293b; }
+html.dark .bg-gray-50 { background-color: #0f172a; }
+html.dark .bg-gray-100 { background-color: #1e293b; }
+html.dark .bg-gray-200 { background-color: #334155; }
+html.dark .bg-gray-300 { background-color: #475569; }
+html.dark .bg-gray-400 { background-color: #64748b; }
+
+/* ---- Hover backgrounds ---- */
+html.dark .hover\:bg-white:hover { background-color: #334155; }
+html.dark .hover\:bg-gray-50:hover { background-color: #334155; }
+html.dark .hover\:bg-gray-100:hover { background-color: #334155; }
+html.dark .hover\:bg-gray-200:hover { background-color: #475569; }
+
+/* ---- Colored tint backgrounds (badges, alerts, info/success/error boxes) ---- */
+html.dark .bg-blue-50 { background-color: rgba(59, 130, 246, 0.15); }
+html.dark .bg-red-50 { background-color: rgba(239, 68, 68, 0.15); }
+html.dark .bg-green-50 { background-color: rgba(34, 197, 94, 0.15); }
+html.dark .bg-amber-50 { background-color: rgba(245, 158, 11, 0.15); }
+html.dark .bg-indigo-50 { background-color: rgba(99, 102, 241, 0.15); }
+html.dark .bg-purple-50 { background-color: rgba(168, 85, 247, 0.15); }
+html.dark .bg-orange-50 { background-color: rgba(249, 115, 22, 0.15); }
+html.dark .bg-teal-50 { background-color: rgba(20, 184, 166, 0.15); }
+html.dark .hover\:bg-blue-50:hover { background-color: rgba(59, 130, 246, 0.25); }
+html.dark .hover\:bg-red-50:hover { background-color: rgba(239, 68, 68, 0.25); }
+html.dark .hover\:bg-blue-100:hover { background-color: rgba(59, 130, 246, 0.3); }
+html.dark .hover\:bg-red-100:hover { background-color: rgba(239, 68, 68, 0.3); }
+
+/* ---- Text ---- */
+html.dark .text-gray-900,
+html.dark .text-gray-800,
+html.dark .text-jira-dark { color: #f1f5f9; }
+html.dark .text-gray-700 { color: #e2e8f0; }
+html.dark .text-gray-600 { color: #cbd5e1; }
+html.dark .text-gray-500 { color: #94a3b8; }
+html.dark .text-gray-400,
+html.dark .placeholder\:text-gray-400::placeholder { color: #64748b; }
+html.dark .text-gray-300 { color: #475569; }
+html.dark .text-gray-200 { color: #334155; }
+
+html.dark .hover\:text-gray-900:hover,
+html.dark .hover\:text-gray-800:hover { color: #f1f5f9; }
+html.dark .hover\:text-gray-700:hover { color: #e2e8f0; }
+html.dark .hover\:text-gray-600:hover { color: #cbd5e1; }
+html.dark .hover\:text-gray-500:hover { color: #94a3b8; }
+
+/* ---- Colored text (lightened for contrast on a dark background) ---- */
+html.dark .text-blue-400,
+html.dark .text-blue-500,
+html.dark .text-blue-600,
+html.dark .text-blue-700,
+html.dark .text-blue-800,
+html.dark .text-blue-900,
+html.dark .hover\:text-blue-500:hover,
+html.dark .hover\:text-blue-600:hover,
+html.dark .hover\:text-blue-700:hover,
+html.dark .hover\:text-blue-800:hover,
+html.dark .hover\:text-blue-900:hover { color: #60a5fa; }
+
+html.dark .text-red-400,
+html.dark .text-red-500,
+html.dark .text-red-600,
+html.dark .text-red-700,
+html.dark .text-red-800,
+html.dark .text-red-900,
+html.dark .hover\:text-red-400:hover,
+html.dark .hover\:text-red-500:hover,
+html.dark .hover\:text-red-600:hover,
+html.dark .hover\:text-red-700:hover { color: #f87171; }
+
+html.dark .text-green-500,
+html.dark .text-green-600,
+html.dark .text-green-700,
+html.dark .text-green-800 { color: #4ade80; }
+
+/* ---- Borders / dividers ---- */
+html.dark .border-gray-50,
+html.dark .border-gray-100 { border-color: #334155; }
+html.dark .border-gray-200,
+html.dark .border-gray-300,
+html.dark .border-gray-400 { border-color: #475569; }
+html.dark .divide-gray-50 > * + *,
+html.dark .divide-gray-100 > * + * { border-color: #334155; }
+
+/* ---- Arbitrary-hex "near white" surface backgrounds -- Tailwind compiles
+   bg-[#hex] to a literal class with the brackets/hash escaped, so these
+   need naming one at a time rather than a clean utility-name rule like the
+   ones above. This was the actual cause of the "text is unreadable" report:
+   a ticket row's own bg-[#FAFBFC] (and the same handful of near-white
+   shades reused elsewhere -- page backgrounds, table headers, hover
+   states) stayed near-white in dark mode while the TEXT inside it correctly
+   flipped light, which is as low-contrast as it sounds. ---- */
+html.dark .bg-\[\#FAFBFC\],
+html.dark .bg-\[\#f0f2f5\],
+html.dark .bg-\[\#f9fafb\],
+html.dark .bg-\[\#f7f8f9\],
+html.dark .bg-\[\#F7F8F9\],
+html.dark .bg-\[\#F4F5F7\],
+html.dark .bg-\[\#f8fafc\],
+html.dark .bg-\[\#f8f9fb\],
+html.dark .bg-\[\#e5e7eb\] { background-color: #1e293b; }
+
+/* ---- Arbitrary-hex colored tints (same idea as the named bg-blue-50/
+   bg-red-50/etc. tints above, just written as raw hex at their own call
+   sites instead of a Tailwind color name). ---- */
+html.dark .bg-\[\#f5f7ff\],
+html.dark .bg-\[\#e6efff\],
+html.dark .bg-\[\#e0e7ff\] { background-color: rgba(99, 102, 241, 0.15); }
+html.dark .bg-\[\#d1fae5\] { background-color: rgba(34, 197, 94, 0.15); }
+html.dark .bg-\[\#fef3c7\],
+html.dark .bg-\[\#fef9c3\],
+html.dark .bg-\[\#fed7aa\] { background-color: rgba(245, 158, 11, 0.15); }
+html.dark .bg-\[\#fee2e2\] { background-color: rgba(239, 68, 68, 0.15); }
+
+/* ---- Arbitrary-hex text colors (same "raw hex instead of a Tailwind
+   color name" pattern as the backgrounds above). ---- */
+html.dark .text-\[\#172B4D\],
+html.dark .text-\[\#2b2d42\] { color: #f1f5f9; }
+html.dark .text-\[\#6b7280\],
+html.dark .text-\[\#6B778C\],
+html.dark .text-\[\#44546f\] { color: #94a3b8; }
+html.dark .text-\[\#9ca3af\] { color: #64748b; }
+/* Priority-badge text (Reports > Team Analytics' own ported palette) --
+   paired with that section's own light tint backgrounds above; lightened
+   the same way as the named colored-text rules further up. */
+html.dark .text-\[\#991b1b\],
+html.dark .text-\[\#e63946\] { color: #f87171; }
+html.dark .text-\[\#9a3412\],
+html.dark .text-\[\#92400e\],
+html.dark .text-\[\#a16207\],
+html.dark .text-\[\#854d0e\] { color: #fbbf24; }
+html.dark .text-\[\#065f46\] { color: #4ade80; }
+html.dark .text-\[\#3730a3\],
+html.dark .text-\[\#1d4ed8\] { color: #818cf8; }
+
+/* ---- Tailwind's opacity-modifier classes (bg-gray-50/60 etc.) compile to
+   a COMPLETELY DIFFERENT class name than the plain bg-gray-50 rule above
+   (the slash becomes part of the literal class, escaped as \/ in real CSS)
+   -- none of the bare-utility overrides above touch these at all. This was
+   the Worklog page's own "ticket summary cell looks muddy/low-contrast"
+   report: that cell's bg-gray-50/60 stayed a half-opacity near-white patch
+   over the dark page. white/* and text-white/* variants (used on the
+   purple header/sidebar rail, not a neutral surface) are deliberately left
+   alone -- that bar stays the same brand purple in both themes. ---- */
+html.dark .bg-gray-50\/40,
+html.dark .bg-gray-50\/50,
+html.dark .bg-gray-50\/60,
+html.dark .bg-gray-50\/70,
+html.dark .bg-gray-50\/80 { background-color: rgba(30, 41, 59, 0.6); }
+html.dark .bg-blue-50\/30,
+html.dark .bg-blue-50\/40,
+html.dark .bg-blue-50\/50,
+html.dark .bg-blue-50\/60,
+html.dark .bg-blue-50\/70 { background-color: rgba(59, 130, 246, 0.12); }
+html.dark .bg-green-50\/60 { background-color: rgba(34, 197, 94, 0.12); }
+html.dark .bg-red-50\/20 { background-color: rgba(239, 68, 68, 0.1); }
+html.dark .border-gray-200\/70,
+html.dark .border-gray-200\/80 { border-color: #475569; }
+
+/* ---- group-hover: modifier classes -- a DIFFERENT selector shape than the
+   plain hover: rules above (only active while an ANCESTOR with the `group`
+   class is hovered, e.g. a sticky table cell that should darken together
+   with the rest of its row). This was the Filters page's own "hovering
+   shows white" report: a pinned/sticky cell's own bg-white (correctly dark
+   via the rule above) switches to group-hover:bg-gray-50 on row hover,
+   which fell straight through to Tailwind's own light-mode color since
+   nothing here matched that class name at all. ---- */
+html.dark .group:hover .group-hover\:bg-white,
+html.dark .group:hover .group-hover\:bg-gray-50 { background-color: #334155; }
+html.dark .group:hover .group-hover\:text-gray-900,
+html.dark .group:hover .group-hover\:text-gray-500 { color: #f1f5f9; }
+html.dark .group:hover .group-hover\:text-gray-400 { color: #cbd5e1; }
+html.dark .group:hover .group-hover\:text-blue-500,
+html.dark .group:hover .group-hover\:text-blue-600,
+html.dark .group:hover .group-hover\:text-blue-700 { color: #60a5fa; }
+
+/* ---- Shadows read as pure black blur on a dark page, far heavier than
+   intended -- this app's own `shadow-sm` boxes are mostly flat cards, so a
+   subtle border reads better here than a visible shadow. ---- */
+html.dark .shadow-sm,
+html.dark .shadow,
+html.dark .shadow-md,
+html.dark .shadow-lg,
+html.dark .shadow-xl,
+html.dark .shadow-2xl { box-shadow: 0 0 0 1px #334155; }
+
+/* ---- Pasted rich-text content (ticket descriptions, comments, Root Cause/
+   Fix Description) is user-authored HTML, often pasted straight from
+   Outlook/Word -- it frequently carries its OWN inline background-color/
+   color styles (highlight spans, quoted-text boxes) baked directly into
+   the stored HTML. An inline style isn't a class, so none of the rules
+   above can touch it, and the opposite problem bites too: a span with only
+   an inline background (no inline color) inherits whatever text color our
+   OWN wrapper's dark-mode class resolves to, producing invisible light-
+   on-light-highlight text (reported for real: a ticket description's
+   quoted lines were barely visible light-gray text sitting on their own
+   inline white-highlight background).
+   Rather than try to chase every possible embedded color, `.rich-html-content`
+   (added to every description/comment/Root-Cause/Fix-Description renderer in
+   issues/[issueKey]/page.tsx) pins the whole block to a fixed light "paper"
+   appearance in dark mode, exactly like a document viewer would -- content
+   renders exactly as it was authored (assuming a white page), independent of
+   the surrounding app theme. The universal-selector rule has the same
+   specificity as the single-class rules above it, so it only reliably wins
+   via !important, not source order alone -- deliberate here, since
+   overriding arbitrary inline styles from pasted content is the entire
+   point. */
+html.dark .rich-html-content {
+  background-color: #ffffff !important;
+  color: #111827 !important;
+  border-radius: 6px;
+}
+html.dark .rich-html-content * {
+  background-color: transparent !important;
+  color: inherit !important;
+  border-color: #e5e7eb !important;
+}
+html.dark .rich-html-content a { color: #2563eb !important; }
+html.dark .rich-html-content code,
+html.dark .rich-html-content pre { background-color: #f1f5f9 !important; color: #1e293b !important; }

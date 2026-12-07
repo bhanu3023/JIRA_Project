@@ -691,8 +691,13 @@ function SpaceDetailContent() {
         if (cancelled) return;
         // Build API params — push filters server-side so large boards (e.g. L2B 12k+) work correctly
         const params: Record<string, string> = { spaceKey };
-        if (queueFilter === 'all-requests' || queueFilter.startsWith('cq_')) {
-          // Paginated views — show all tickets (no excludeDone), use page navigation
+        if (queueFilter === 'all-requests' || queueFilter === 'all-open' || queueFilter.startsWith('cq_')) {
+          // Paginated views — show all tickets (no excludeDone), use page navigation.
+          // "all-open" ("All Tickets") used to be fixed at page 1 / limit 100 like the
+          // plain views below, silently capping any space past 100 tickets and showing
+          // that capped page's row count as if it were the real total -- same bug
+          // dept_all had (see its own comment further down) before it got real
+          // pagination; this is the space-wide equivalent of that same fix.
           params.page  = String(currentPage);
           params.limit = String(PAGE_SIZE);
           // Custom queue — filter by current_department matching queue name
@@ -702,9 +707,10 @@ function SpaceDetailContent() {
         } else {
           params.page  = '1';
           params.limit = '100';
-          // Exclude done issues at DB level for open queues. "all-open" is
-          // deliberately NOT here — renamed to "All Tickets" in the sidebar, it
-          // now shows every ticket in the space regardless of status.
+          // Exclude done issues at DB level for open queues. "all-open" moved
+          // to the real-pagination branch above (it shows every ticket in
+          // the space regardless of status, same as before, just no longer
+          // capped at the first 100).
           if (queueFilter === 'assigned' || queueFilter === 'unassigned' || queueFilter === 'my-dept' || queueFilter === 'my-queue') {
             params.excludeDone = 'true';
           }
@@ -915,7 +921,10 @@ function SpaceDetailContent() {
         params.statusCategory = 'done';
         if (user?.id) params.assignee = user.id;
       }
-      if (queueFilter === 'all-requests') params.limit = '50';
+      // Match the main fetch effect's real-pagination branch -- otherwise this
+      // 30s background refresh would silently overwrite a real page >1 (or a
+      // true total past 100) with a stale page-1/limit-100 snapshot.
+      if (queueFilter === 'all-requests' || queueFilter === 'all-open') params.limit = String(PAGE_SIZE);
       prefetchIssues(params).catch(() => {});
     }, 30_000);
     return () => clearInterval(id);
@@ -1630,21 +1639,22 @@ function SpaceDetailContent() {
               <span className="font-bold text-[15px]">{(issueTotal ?? issues.length).toLocaleString()}</span>
               <span>{queueFilter.startsWith('cq_') ? 'Total' : 'Total Requests'}</span>
             </div>
-          ) : ['dept_all', 'dept_unassigned', 'dept_assigned'].includes(queueFilter) ? (
-            // Department-wide queues — also paginated, so use the real backend
-            // total rather than the current page's row count (which used to show
-            // as e.g. "100 Open" even when the department actually had thousands).
-            // dept_all is no longer excludeDone-scoped (see the fetch effect above),
-            // so its count is a true total, not an "open" count like the other two.
+          ) : ['all-open', 'dept_all', 'dept_unassigned', 'dept_assigned'].includes(queueFilter) ? (
+            // Space-wide / department-wide queues — also paginated, so use the
+            // real backend total rather than the current page's row count
+            // (which used to show as e.g. "100 Tickets"/"100 Open" even when
+            // the space or department actually had thousands). all-open and
+            // dept_all are no longer excludeDone-scoped, so their count is a
+            // true total, not an "open" count like the other two.
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border text-[12px] font-medium bg-blue-50 text-blue-700 border-blue-200">
               <span className="font-bold text-[15px]">{(issueTotal ?? filteredIssues.length).toLocaleString()}</span>
-              <span>{queueFilter === 'dept_all' ? 'Total' : 'Open'}</span>
+              <span>{queueFilter === 'all-open' ? 'Tickets' : queueFilter === 'dept_all' ? 'Total' : 'Open'}</span>
             </div>
           ) : (
-            // All Tickets / Assigned — show only filtered count
+            // Assigned / unassigned / my-queue / closed — show only filtered count
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border text-[12px] font-medium bg-blue-50 text-blue-700 border-blue-200">
               <span className="font-bold text-[15px]">{filteredIssues.length}</span>
-              <span>{queueFilter === 'assigned' ? 'Assigned to me' : queueFilter === 'all-open' ? 'Tickets' : 'Open'}</span>
+              <span>{queueFilter === 'assigned' ? 'Assigned to me' : 'Open'}</span>
             </div>
           )}
         </div>
@@ -3887,8 +3897,8 @@ function SpaceDetailContent() {
         </div>
       </div>
 
-      {/* ── Pagination bar — for All Requests, custom queues, and department-wide queues (a whole department's tickets can run into the thousands) ── */}
-      {(queueFilter === 'all-requests' || queueFilter.startsWith('cq_') || queueFilter === 'dept_all' || queueFilter === 'dept_unassigned' || queueFilter === 'dept_assigned') && issueTotal > PAGE_SIZE && (
+      {/* ── Pagination bar — for All Requests, All Tickets, custom queues, and department-wide queues (any of these can run into the thousands) ── */}
+      {(queueFilter === 'all-requests' || queueFilter === 'all-open' || queueFilter.startsWith('cq_') || queueFilter === 'dept_all' || queueFilter === 'dept_unassigned' || queueFilter === 'dept_assigned') && issueTotal > PAGE_SIZE && (
         <div className="flex items-center justify-between px-6 py-3 bg-white border-t border-gray-200 flex-shrink-0">
           <span className="text-[12px] text-gray-500">
             Showing {((currentPage - 1) * PAGE_SIZE) + 1}–{Math.min(currentPage * PAGE_SIZE, issueTotal)} of <strong>{issueTotal.toLocaleString()}</strong> issues
@@ -3922,7 +3932,7 @@ function SpaceDetailContent() {
           showing a real total, so this doesn't contradict it with just the
           current page's count) */}
       {queueFilter !== 'all-requests' && !(
-        ['dept_all', 'dept_unassigned', 'dept_assigned'].includes(queueFilter) && issueTotal > PAGE_SIZE
+        ['all-open', 'dept_all', 'dept_unassigned', 'dept_assigned'].includes(queueFilter) && issueTotal > PAGE_SIZE
       ) && (
         <div className="px-6 py-2.5 bg-white border-t border-gray-200 flex-shrink-0">
           <span className="text-[12px] text-gray-400">

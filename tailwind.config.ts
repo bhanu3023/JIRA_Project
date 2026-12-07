@@ -1,6 +1,10 @@
 import type { Config } from 'tailwindcss';
 
 const config: Config = {
+  // 'class' (not the default 'media') so the theme toggle can override the
+  // system preference and persist a manual choice -- see ThemeProvider in
+  // RootLayoutClient.tsx (next-themes stamps/removes this class on <html>).
+  darkMode: 'class',
   content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
   theme: {
     extend: {

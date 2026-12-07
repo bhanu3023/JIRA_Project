@@ -355,8 +355,18 @@ export default function IssueDetailPage() {
   const [subtaskSaving, setSubtaskSaving] = useState(false);
   const [subtaskPriorityOpen, setSubtaskPriorityOpen] = useState(false);
 
+  // Sanity tickets: every subtask is a sanity bug and must say whether it
+  // blocks QA's testing (Blocker pauses the parent's Sanity QA clock).
+  const [subtaskBugType, setSubtaskBugType] = useState<'' | 'blocker' | 'non_blocker'>('');
+  const parentIsSanity = !!currentIssue && !(currentIssue as any).parentKey
+    && String((currentIssue as any).ticketCategory || '').trim().toLowerCase() === 'sanity';
+
   const handleCreateSubtask = async () => {
     if (!subtaskSummary.trim() || !currentIssue) return;
+    if (parentIsSanity && !subtaskBugType) {
+      alert('Choose a Sanity Bug Type (Blocker or Non-Blocker) for this subtask.');
+      return;
+    }
     setSubtaskSaving(true);
     try {
       await api.createIssue({
@@ -380,9 +390,11 @@ export default function IssueDetailPage() {
         // fell back to the space's generic "To Do" status instead of the parent's
         // queue's own Open status (and wouldn't show up in that queue's lists).
         department: (currentIssue as any).current_department || undefined,
+        ...(parentIsSanity ? { sanityBugType: subtaskBugType } : {}),
       });
       setShowSubtaskModal(false);
       setSubtaskSummary('');
+      setSubtaskBugType('');
       setSubtaskType('subtask');
       setSubtaskPriority('medium');
       setSubtaskAssigneeId(null);
@@ -532,7 +544,7 @@ export default function IssueDetailPage() {
     if (/<[a-z][\s\S]*>/i.test(body)) {
       // HTML content — render directly, intercept all link clicks to force new tab
       return <div
-        className="text-[14px] text-[#172B4D] leading-relaxed break-words [&_*]:![float:none] [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_a]:hover:text-blue-800 [&_code]:bg-slate-100 [&_code]:!text-slate-800 [&_code]:rounded [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+        className="rich-html-content text-[14px] text-[#172B4D] leading-relaxed break-words [&_*]:![float:none] [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline [&_a]:cursor-pointer [&_a]:hover:text-blue-800 [&_code]:bg-slate-100 [&_code]:!text-slate-800 [&_code]:rounded [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
         dangerouslySetInnerHTML={{ __html: linkifyHtml(body) }}
         onClick={(e) => {
           const target = e.target as HTMLElement;
@@ -2443,7 +2455,7 @@ export default function IssueDetailPage() {
                 return (
                 /<[a-z][\s\S]*>/i.test(renderHtml) ? (
                 <div
-                  className="text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words
+                  className="rich-html-content text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words
                     [&_*]:![float:none]
                     [&_h2]:font-bold [&_h2]:text-base [&_h2]:mt-2 [&_h2]:mb-1
                     [&_h3]:font-bold [&_h3]:text-sm  [&_h3]:mt-2 [&_h3]:mb-1
@@ -2485,7 +2497,7 @@ export default function IssueDetailPage() {
                 />
                 ) : (
                 <div
-                  className="text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words"
+                  className="rich-html-content text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words"
                   dangerouslySetInnerHTML={{ __html: renderHtml }}
                   onClick={() => { setEditing('description'); setEditValue(protectMigrationHeaders(issue.description || '')); }}
                 />
@@ -2532,6 +2544,14 @@ export default function IssueDetailPage() {
                     <PriorityIcon priority={child.priority || 'medium'} size={13} />
                     <span className="text-sm text-indigo-600 font-semibold shrink-0">{child.cfKey ?? child.key}</span>
                     <span className="text-sm text-gray-700 flex-1 truncate">{child.summary}</span>
+                    {(child as any).sanityBugType && (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 border ${(child as any).sanityBugType === 'blocker' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-gray-50 text-gray-600 border-gray-200'}`}
+                        title={(child as any).sanityBugType === 'blocker' ? 'Sanity Blocker — pauses the Sanity QA clock while open' : 'Sanity Non-Blocker — does not pause the Sanity QA clock'}
+                      >
+                        {(child as any).sanityBugType === 'blocker' ? 'Blocker' : 'Non-Blocker'}
+                      </span>
+                    )}
                     {/* A subtask is locked to whichever department created it
                         (see jira-pg-api.ts's dept-handoff subtask guard) --
                         show that team here so it stays clear who owns it even
@@ -2578,10 +2598,22 @@ export default function IssueDetailPage() {
                     <IssueTypeIcon type="subtask" size={12} />
                     <span>Sub-task</span>
                   </div>
+                  {parentIsSanity && (
+                    <select
+                      value={subtaskBugType}
+                      onChange={e => setSubtaskBugType(e.target.value as any)}
+                      className={`text-[12px] border rounded px-2 py-1 bg-white outline-none ${subtaskBugType ? 'border-gray-200 text-gray-700' : 'border-amber-300 text-amber-700'}`}
+                      title="Sanity Bug Type — a Blocker pauses this ticket's Sanity QA clock"
+                    >
+                      <option value="">Sanity Bug Type…</option>
+                      <option value="blocker">Sanity Blocker</option>
+                      <option value="non_blocker">Sanity Non-Blocker</option>
+                    </select>
+                  )}
                   {/* Enter icon */}
                   <button
                     onClick={handleCreateSubtask}
-                    disabled={!subtaskSummary.trim() || subtaskSaving}
+                    disabled={!subtaskSummary.trim() || subtaskSaving || (parentIsSanity && !subtaskBugType)}
                     className="w-7 h-7 flex items-center justify-center rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 transition-colors"
                     title="Create (Enter)"
                   >
@@ -3118,7 +3150,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).rootCause
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).rootCause)
-                              ? <div className="[&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).rootCause }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).rootCause }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).rootCause}</span>)
                           : <span className="text-gray-400 italic">Click to add root cause…</span>}
                       </button>
@@ -3170,7 +3202,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).fixDescription
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).fixDescription)
-                              ? <div className="[&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).fixDescription }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).fixDescription }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).fixDescription}</span>)
                           : <span className="text-gray-400 italic">Click to add fix description…</span>}
                       </button>
@@ -3379,7 +3411,7 @@ export default function IssueDetailPage() {
                             <span className="font-semibold text-gray-700 text-[13px]">System</span>
                             <span className="text-gray-400 text-[11px]">{formatJiraDateTime(c.createdAt)}</span>
                           </div>
-                          <div className="text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: c.body }}
+                          <div className="rich-html-content text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: c.body }}
                             onClick={(e) => { const t = e.target as HTMLElement; if (t.tagName === 'IMG') { const src = (t as HTMLImageElement).src; if (src) setLightboxSrc(src); } }} />
                         </div>
                       </div>
@@ -4284,8 +4316,30 @@ export default function IssueDetailPage() {
               </PropRow>
             )}
 
-            {/* Ticket Category -- every board */}
-            {renderCustomField('ticketCategory', 'Ticket Category', 'select', TICKET_CATEGORIES, 'all')}
+            {/* Ticket Category -- every board; "Daily Task" is Infra-only, by
+                request -- same "department is Infra" check CreateIssueModal
+                uses for its own Infra-only fields. */}
+            {renderCustomField('ticketCategory', 'Ticket Category', 'select',
+              String((issue as any).current_department || '').trim().toLowerCase() === 'infra'
+                ? [...TICKET_CATEGORIES, 'Daily Task']
+                : TICKET_CATEGORIES,
+              'all')}
+
+            {/* Sanity Bug Type -- only on a subtask of a Sanity ticket. A
+                Blocker pauses the parent's Sanity QA clock while open. */}
+            {issue.parent && (String((issue as any).ticketCategory || '').trim().toLowerCase() === 'sanity' || (issue as any).sanityBugType) && (
+              <PropRow label="Sanity Bug Type">
+                <select
+                  value={(issue as any).sanityBugType || ''}
+                  onChange={e => handleUpdate('sanityBugType', e.target.value || null)}
+                  className="text-[13px] text-gray-700 bg-transparent hover:bg-white rounded-md px-1 py-1 -ml-1 outline-none w-full"
+                >
+                  <option value="">None</option>
+                  <option value="blocker">Sanity Blocker</option>
+                  <option value="non_blocker">Sanity Non-Blocker</option>
+                </select>
+              </PropRow>
+            )}
 
             {/* ── L2B Custom Fields ─────────────────────────────────────── */}
             {issue.spaceKey === 'L2BOARD' && (() => {
@@ -5274,10 +5328,14 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                   ? (typeof s.actualElapsedMs === 'number' ? s.actualElapsedMs : dueAt.getTime() - (startedAt?.getTime() ?? dueAt.getTime()) + (goalMs - Math.max(0, dueAt.getTime() - (startedAt?.getTime() ?? dueAt.getTime()))))
                   : isCompleted && resolvedAt
                   ? (typeof s.actualElapsedMs === 'number' ? s.actualElapsedMs : resolvedAt.getTime() - (startedAt?.getTime() ?? resolvedAt.getTime()))
+                  // Sanity clocks can pause and resume, so "now - start"
+                  // overcounts: use time already used + the current run.
+                  : s.runningSince
+                  ? (Number(s.elapsedBeforeRunMs) || 0) + (slaNow - new Date(s.runningSince).getTime())
                   : slaNow - (startedAt?.getTime() ?? slaNow);
                 const pct = goalMs > 0 ? Math.min(100, Math.round((elapsedMs / goalMs) * 100)) : 0;
                 const baseName = (s.policyName || 'SLA').replace(/ - (highest|high|medium|low|lowest)$/i, '');
-                const slaDept = s.deptName || (issue as any).current_department || null;
+                const slaDept = s.sanityBadge || s.deptName || (issue as any).current_department || null;
                 const warnMs = 30 * 60 * 1000;
                 const isNotified = s.isNotified === true && (remainingMs <= warnMs);
                 const isBreachingSoon = !isPaused && !isCompleted && !isBreached && remainingMs > 0 && remainingMs <= warnMs;
@@ -5388,7 +5446,7 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
 
                           {/* Countdown / paused / overdue / resolved time */}
                           <div className={`text-[15px] font-bold tabular-nums mb-1.5 ${showAsBreach ? 'text-red-600' : isCompleted ? 'text-emerald-600' : isPaused ? 'text-amber-600' : isBreachingSoon ? 'text-orange-600' : 'text-gray-900'}`}>
-                            {resolvedLate ? 'Resolved late' : isCompleted ? 'Resolved' : isPaused ? 'SLA paused' : isBreached ? fmtOverdue(remainingMs) : (fmtRemaining(remainingMs) || '—')}
+                            {resolvedLate ? 'Resolved late' : isCompleted ? 'Resolved' : isPaused ? (s.pausedReason || 'SLA paused') : isBreached ? fmtOverdue(remainingMs) : (fmtRemaining(remainingMs) || '—')}
                           </div>
 
                           {/* Progress bar */}
@@ -5428,7 +5486,12 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                               Ym" above, for a department the ticket has since
                               moved on from -- the "Dev took 2h, Migration
                               took 1h" breakdown. */}
-                          {isPaused && !isCompleted && typeof s.actualElapsedMs === 'number' && (
+                          {isPaused && !isCompleted && s.sanity && typeof s.actualElapsedMs === 'number' && (
+                            <p className={`text-[10.5px] mt-1.5 ${historicallyBreached ? 'text-red-500' : 'text-amber-700'}`}>
+                              Used <span className="font-semibold">{fmtDuration(s.actualElapsedMs)}</span> of {fmtGoal(goalMs)} so far — continues from here when it resumes
+                            </p>
+                          )}
+                          {isPaused && !isCompleted && !s.sanity && typeof s.actualElapsedMs === 'number' && (
                             <p className={`text-[10.5px] mt-1.5 ${historicallyBreached ? 'text-red-500' : 'text-amber-700'}`}>
                               Spent <span className="font-semibold">{fmtDuration(s.actualElapsedMs)}</span> here before moving on
                               {historicallyBreached && goalMs > 0 && ' — past this queue’s own SLA goal'}

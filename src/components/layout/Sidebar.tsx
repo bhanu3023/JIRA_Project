@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useShallow } from 'zustand/react/shallow';
@@ -54,6 +55,7 @@ import {
   User,
   Inbox as InboxIcon,
   AlertTriangle,
+  Lock as LockIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { getRecentItems, groupRecentItems, type RecentItem } from '@/lib/recent-items';
@@ -575,6 +577,9 @@ export default function Sidebar() {
   // comment) -- the backend enforces this too, on every Test Repository
   // route, so hiding the link here is a UX nicety, not the real boundary.
   const canAccessTestRepo = user?.role === 'admin' || !!(user as any)?.canAccessTestRepo;
+  // Same narrow additive-grant pattern as canSeeMbr above -- Reports was
+  // previously open to every logged-in user with no gate at all.
+  const canSeeReports = user?.role === 'admin' || !!(user as any)?.canViewReports;
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -673,8 +678,10 @@ export default function Sidebar() {
           { href: '/reports', icon: <TrendingUp size={16} />, match: pathname.startsWith('/reports') },
           { href: '/kb', icon: <BookOpen size={16} />, match: pathname.startsWith('/kb') },
           ...((user?.role === 'admin' || (user as any)?.canViewWorklog) ? [{ href: '/worklog', icon: <Clock size={16} />, match: pathname.startsWith('/worklog') }] : []),
-          ...(canAccessTestRepo ? [{ href: '/test-repository', icon: <ClipboardList size={16} />, match: pathname.startsWith('/test-repository') }] : []),
-          ...(canSeeMbr ? [{ href: '/mbr', icon: <BarChart2 size={16} />, match: pathname === '/mbr' }] : []),
+          // Always shown now, same as the expanded sidebar -- see the
+          // GlobalNavItem `locked` comment above for why.
+          { href: '/test-repository', icon: <ClipboardList size={16} />, match: pathname.startsWith('/test-repository') },
+          { href: '/mbr', icon: <BarChart2 size={16} />, match: pathname === '/mbr' },
         ].map((item, i) => (
           <Link
             key={i}
@@ -697,7 +704,7 @@ export default function Sidebar() {
   return (
     <>
     {mobileBackdrop}
-    <aside className={`fixed left-0 top-0 z-40 flex h-full w-72 select-none flex-col border-r border-[#DFE1E6] bg-[#F7F8F9] shadow-sm transition-transform duration-200 ${mobileTranslateClass}`}>
+    <aside className={`fixed left-0 top-0 z-40 flex h-full w-72 select-none flex-col border-r border-[#DFE1E6] bg-[#F7F8F9] shadow-sm transition-transform duration-200 dark:border-slate-700 dark:bg-slate-900 ${mobileTranslateClass}`}>
       <div className="flex h-14 flex-shrink-0 items-center bg-[#0129AC] px-4">
         <Link href="/dashboard" className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-white/15">
@@ -730,15 +737,27 @@ export default function Sidebar() {
             />
             <GlobalNavItem href="/filters" icon={<List size={15} />} label="Filters" active={pathname === '/filters'} />
             <GlobalNavItem href="/my-dashboard" icon={<LayoutDashboard size={15} />} label="Dashboard" active={pathname === '/my-dashboard'} />
-            <GlobalNavItem href="/reports" icon={<TrendingUp size={15} />} label="Reports" active={pathname.startsWith('/reports')} />
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1"><GlobalNavItem href="/reports" icon={<TrendingUp size={15} />} label="Reports" active={pathname.startsWith('/reports')} locked={!canSeeReports} /></div>
+              {user?.role === 'admin' && <SectionAccessManager section="reports" label="Reports" />}
+            </div>
             <GlobalNavItem href="/kb" icon={<BookOpen size={15} />} label="KB Articles" active={pathname.startsWith('/kb')} />
             <GlobalNavItem href="/worklog" icon={<Clock size={15} />} label="Worklog" active={pathname.startsWith('/worklog')} />
-            {canAccessTestRepo && (
-              <GlobalNavItem href="/test-repository" icon={<ClipboardList size={15} />} label="Test Repository" active={pathname.startsWith('/test-repository')} />
-            )}
-            {canSeeMbr && (
-              <GlobalNavItem href="/mbr" icon={<BarChart2 size={15} />} label="MBR" active={pathname === '/mbr'} />
-            )}
+            {/* Always shown now (not hidden) -- clicking without access lands
+                on that page's own AccessGate lock screen instead of the link
+                just not existing, same as Reports above. Each row's "..."
+                (admin-only, revealed on hover) opens SectionAccessManager --
+                the reverse-direction view from Settings > User Management's
+                per-user menu: who currently has THIS section, not one
+                user's access to every section. */}
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1"><GlobalNavItem href="/test-repository" icon={<ClipboardList size={15} />} label="Test Repository" active={pathname.startsWith('/test-repository')} locked={!canAccessTestRepo} /></div>
+              {user?.role === 'admin' && <SectionAccessManager section="testRepo" label="Test Repository" />}
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1"><GlobalNavItem href="/mbr" icon={<BarChart2 size={15} />} label="MBR" active={pathname === '/mbr'} locked={!canSeeMbr} /></div>
+              {user?.role === 'admin' && <SectionAccessManager section="mbr" label="MBR" />}
+            </div>
           </div>
 
           <div className="mx-4 my-4 h-px bg-gray-200" />
@@ -1701,16 +1720,177 @@ function SpaceSubItem({ href, icon, label, active }: { href: string; icon: React
   );
 }
 
+/** Admin-only "who has access" popover for one locked section (Reports /
+ * Test Repository / MBR) -- opened right here from the section's own nav
+ * item, by explicit request (a link out to the full User Management list
+ * wasn't it -- this needs to answer "who can see this tab" in place,
+ * without leaving the sidebar). Reverse direction from the per-user "..."
+ * menu in Settings > User Management (toggle one user's access to every
+ * section): this is one section's access across every user. Lazily fetches
+ * the user list on first open and caches it on the module-level ref so
+ * reopening (or opening a different section's popover) doesn't refetch. */
+const _sectionManagerUsersCache: { current: any[] | null } = { current: null };
+function SectionAccessManager({ section, label }: { section: 'reports' | 'testRepo' | 'mbr'; label: string }) {
+  const [open, setOpen] = useState(false);
+  const [users, setUsers] = useState<any[] | null>(_sectionManagerUsersCache.current);
+  const [loading, setLoading] = useState(false);
+  // Two modes, by explicit request -- the default view is a short list of
+  // who ALREADY has access (not all 164 users with most of them showing
+  // "Locked"), with Remove per row; "Add user" switches to a search over
+  // everyone who does NOT yet have access, to grant someone new. A full
+  // centered modal (not a small anchored popover) since this can legibly
+  // list dozens of people, not a handful.
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [pending, setPending] = useState<string | null>(null);
+
+  const load = () => {
+    if (_sectionManagerUsersCache.current) { setUsers(_sectionManagerUsersCache.current); return; }
+    setLoading(true);
+    api.getUsers().then((data: any) => {
+      _sectionManagerUsersCache.current = data;
+      setUsers(data);
+    }).finally(() => setLoading(false));
+  };
+
+  const toggle = async (userId: string, current: boolean) => {
+    setPending(userId);
+    try {
+      await api.updateUser(userId, { sectionAccess: { [section]: !current } });
+      setUsers((prev) => {
+        const next = (prev || []).map((u: any) => u.id === userId
+          ? { ...u, sectionAccess: { ...(u.sectionAccess || {}), [section]: !current } }
+          : u);
+        _sectionManagerUsersCache.current = next;
+        return next;
+      });
+    } catch { /* non-fatal -- row just doesn't update */ }
+    setPending(null);
+  };
+
+  const q = query.trim().toLowerCase();
+  const active = (users || []).filter((u: any) => u.isActive !== false);
+  const granted = active
+    .filter((u: any) => !!u.sectionAccess?.[section])
+    .sort((a: any, b: any) => `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`));
+  const addCandidates = active
+    .filter((u: any) => !u.sectionAccess?.[section])
+    .filter((u: any) => !q || `${u.firstName} ${u.lastName}`.toLowerCase().includes(q) || String(u.email || '').toLowerCase().includes(q))
+    .sort((a: any, b: any) => `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`));
+
+  const close = () => { setOpen(false); setAdding(false); setQuery(''); };
+
+  return (
+    <div className="flex-shrink-0">
+      <button
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); load(); setOpen(true); }}
+        title={`Who has access to ${label}`}
+        className="flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700"
+      >
+        <MoreHorizontal size={13} />
+      </button>
+      {open && createPortal(
+        <>
+          <div className="fixed inset-0 z-40 bg-black/30" onClick={close} />
+          <div className="fixed left-1/2 top-1/2 z-50 flex max-h-[80vh] w-[420px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-gray-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+              <h3 className="text-[14px] font-semibold text-gray-900">Who has access — {label}</h3>
+              <button onClick={close} className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+                <X size={16} />
+              </button>
+            </div>
+            {section === 'testRepo' && (
+              <p className="px-4 pt-2 text-[11px] text-gray-400">QA queue members also have access automatically (not listed below).</p>
+            )}
+
+            {adding ? (
+              <>
+                <div className="px-4 py-2.5">
+                  <input
+                    autoFocus
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search people to add…"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-[13px] outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto px-2 pb-2">
+                  {loading ? (
+                    <p className="px-2 py-3 text-[12.5px] text-gray-400">Loading…</p>
+                  ) : addCandidates.length === 0 ? (
+                    <p className="px-2 py-3 text-[12.5px] text-gray-400">No one matches</p>
+                  ) : addCandidates.map((u: any) => (
+                    <button
+                      key={u.id}
+                      disabled={pending === u.id}
+                      onClick={() => toggle(u.id, false)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      <span className="min-w-0 truncate text-gray-700">{u.firstName} {u.lastName}</span>
+                      <span className="flex-shrink-0 text-[11.5px] text-blue-600">Add</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="border-t border-gray-100 px-4 py-2.5">
+                  <button onClick={() => { setAdding(false); setQuery(''); }} className="text-[12.5px] font-medium text-gray-500 hover:text-gray-700">
+                    ← Back to list
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex-1 overflow-y-auto px-2 py-2">
+                  {loading ? (
+                    <p className="px-2 py-3 text-[12.5px] text-gray-400">Loading…</p>
+                  ) : granted.length === 0 ? (
+                    <p className="px-2 py-6 text-center text-[12.5px] text-gray-400">No one has access yet.</p>
+                  ) : granted.map((u: any) => (
+                    <div key={u.id} className="flex items-center justify-between gap-2 rounded-lg px-2 py-2 text-[13px] hover:bg-gray-50">
+                      <span className="min-w-0 truncate text-gray-700">{u.firstName} {u.lastName}</span>
+                      <button
+                        disabled={pending === u.id}
+                        onClick={() => toggle(u.id, true)}
+                        className="flex-shrink-0 text-[11.5px] font-medium text-gray-400 hover:text-red-600 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="border-t border-gray-100 px-4 py-2.5">
+                  <button
+                    onClick={() => setAdding(true)}
+                    className="flex items-center gap-1.5 text-[12.5px] font-medium text-blue-600 hover:text-blue-700"
+                  >
+                    <Plus size={13} /> Add user
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
 function GlobalNavItem({
   href,
   icon,
   label,
   active,
+  locked,
 }: {
   href: string;
   icon: React.ReactNode;
   label: string;
   active: boolean;
+  // Still navigates to href -- the page itself renders the locked/Request
+  // Access screen (AccessGate). This is just a visual hint in the sidebar,
+  // same "always shown, link takes you to a lock screen" pattern as
+  // Reports/Test Repository/MBR now all use.
+  locked?: boolean;
 }) {
   return (
     <Link
@@ -1724,6 +1904,7 @@ function GlobalNavItem({
     >
       <span className={active ? 'text-blue-600' : 'text-gray-400'}>{icon}</span>
       {label}
+      {locked && <LockIcon size={11} className="ml-auto flex-shrink-0 text-gray-300" />}
     </Link>
   );
 }

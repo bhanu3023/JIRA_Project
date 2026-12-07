@@ -1,11 +1,20 @@
 'use client';
 
+// bg/color are CSS variable references, not literal hex -- every call site
+// uses these via an inline `style={{ backgroundColor: pm.bg, color: pm.color }}`
+// (see the Priority pill in spaces/[spaceKey]/page.tsx and elsewhere), and an
+// inline style can't be touched by dark-mode.css's class-based overrides at
+// all (inline always wins over a stylesheet class, short of !important).
+// A CSS var resolves against whatever scope is nearest at render time, so
+// --priority-badge-bg/-text (defined once in globals.css, redefined under
+// html.dark) make this pill theme-aware with zero JS theme-detection logic
+// needed here.
 const PRIORITIES = [
-  { value: 'highest', label: 'Highest', color: '#111827', bg: '#F9FAFB' },
-  { value: 'high',    label: 'High',    color: '#111827', bg: '#F9FAFB' },
-  { value: 'medium',  label: 'Medium',  color: '#111827', bg: '#F9FAFB' },
-  { value: 'low',     label: 'Low',     color: '#111827', bg: '#F9FAFB' },
-  { value: 'lowest',  label: 'Lowest',  color: '#111827', bg: '#F9FAFB' },
+  { value: 'highest', label: 'Highest', color: 'var(--priority-badge-text)', bg: 'var(--priority-badge-bg)' },
+  { value: 'high',    label: 'High',    color: 'var(--priority-badge-text)', bg: 'var(--priority-badge-bg)' },
+  { value: 'medium',  label: 'Medium',  color: 'var(--priority-badge-text)', bg: 'var(--priority-badge-bg)' },
+  { value: 'low',     label: 'Low',     color: 'var(--priority-badge-text)', bg: 'var(--priority-badge-bg)' },
+  { value: 'lowest',  label: 'Lowest',  color: 'var(--priority-badge-text)', bg: 'var(--priority-badge-bg)' },
 ];
 
 export function getPriorityMeta(value: string) {

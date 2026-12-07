@@ -118,7 +118,10 @@ export const TICKET_CATEGORIES = [
   'User Missing or Not Sync',
   'UI & Reporting',
   'Customization & Enhancements',
-  'Other',
+  // Sanity testing round -- gets its own Sanity SLA clocks (Overall / QA,
+  // plus Dev / QA re-test on its bug subtasks) instead of the queue's normal
+  // SLA policies. See src/lib/sanity-sla.ts.
+  'Sanity',
 ];
 
 // Only shown/required for the Infra department -- distinguishes what kind of
@@ -1229,6 +1232,10 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                 >
                   <option value="">Select category</option>
                   {TICKET_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                  {/* Infra-only category, by request -- skipsInfraOptionalFields
+                      is the same "department is Infra" check the Infra Issue
+                      Type / Project Manager exemptions above already use. */}
+                  {skipsInfraOptionalFields && <option value="Daily Task">Daily Task</option>}
                 </select>
                 <ChevronDown size={12} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
               </div>
