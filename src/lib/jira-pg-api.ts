@@ -1194,6 +1194,116 @@ async function isQueueAdminForDept(spaceKey: string, department: string | null |
   } catch { return false; }
 }
 
+// ── Auto-reopen on activity ─────────────────────────────────────────────────
+// By explicit request: once a ticket is Resolved, ANY further activity on it
+// -- a field edit (summary, description, RCA, fix description, assignee, ...),
+// a comment, an attachment, or a worklog -- moves it to the "Reopen" status,
+// exactly as if someone had picked Reopen from the status dropdown. It is
+// then worked onward (In Progress, Waiting for X, Resolved, ...) as normal.
+//
+// The reopen itself is never reimplemented here: it is expressed as the
+// same status change the dropdown would send and handed to the existing
+// PATCH /issues/:key status logic, so the History entry ("Resolved ->
+// Reopen"), SLA resume, resolvedAt clearing, global statusId sync and
+// notifications all behave identically to a manual reopen.
+
+const REOPEN_NAME_RE = /^re-?open(ed)?$/i;
+const DEFAULT_REOPEN_QUEUE_STATUS = { id: 'qst_reopen', name: 'Reopen', color: '#8B5CF6', category: 'in_progress' };
+
+// Synthetic PATCH requests made by triggerAutoReopen. Membership (not a body
+// flag a client could send) is what marks a request as an auto-reopen.
+const AUTO_REOPEN_REQUESTS = new WeakSet<Request>();
+
+// The status-change fields that would reopen `issue`, or null if it isn't
+// resolved. `issue` must include space.statuses (the PATCH handler's own
+// fetch does). Queue-scoped tickets get their queue's own Reopen status
+// (DEFAULT_REOPEN_QUEUE_STATUS if the queue defines none -- the same entry
+// add-reopen-queue-status.mjs adds); everything else gets a real status
+// named Reopen/Reopened, created in the space if it doesn't exist yet.
+async function buildAutoReopenStatusChange(issue: any): Promise<Record<string, unknown> | null> {
+  const row = await pool.query(`SELECT current_department, dept_statuses FROM issues WHERE id=$1 LIMIT 1`, [issue.id]);
+  const dept: string = row.rows[0]?.current_department || '';
+  const deptStatus = dept ? deptMapGet(row.rows[0]?.dept_statuses || {}, dept) : null;
+  const realStatuses: any[] = issue.space?.statuses || [];
+
+  if (dept && deptStatus) {
+    if (deptStatus.category !== 'done') return null;
+    let queueStatuses: any[] = [];
+    if (issue.space?.key) {
+      const qRow = await pool.query(`SELECT queues FROM custom_queues WHERE space_key = $1`, [String(issue.space.key).toUpperCase()]).catch(() => null);
+      const queue = (qRow?.rows[0]?.queues || []).find((q: any) => String(q?.name || '').toLowerCase() === dept.toLowerCase());
+      queueStatuses = Array.isArray(queue?.queueStatuses) ? queue.queueStatuses : [];
+    }
+    // A queue that curates its own status list -- or a ticket whose current
+    // dept status is already a queue-scoped one -- reopens via the queue path.
+    if (queueStatuses.length || String(deptStatus.id || '').startsWith('qst_')) {
+      const st = queueStatuses.find((s: any) => REOPEN_NAME_RE.test(String(s?.name || '').trim()) && s.category !== 'done')
+        || DEFAULT_REOPEN_QUEUE_STATUS;
+      return {
+        queueStatusId: String(st.id),
+        queueStatusName: String(st.name),
+        queueStatusColor: String(st.color || DEFAULT_REOPEN_QUEUE_STATUS.color),
+        queueStatusCategory: String(st.category || 'in_progress'),
+        queueStatusDept: dept,
+      };
+    }
+  }
+
+  const current = realStatuses.find((s: any) => s.id === issue.statusId);
+  if (current?.category !== 'done') return null;
+  let reopen = realStatuses.find((s: any) => s.category !== 'done' && REOPEN_NAME_RE.test(String(s.name || '').trim()));
+  if (!reopen) {
+    const maxOrder = await pool.query(`SELECT COALESCE(MAX("order"), 0) AS m FROM statuses WHERE "spaceId"=$1`, [issue.spaceId]);
+    reopen = { id: rid(), name: 'Reopen', category: 'in_progress', color: DEFAULT_REOPEN_QUEUE_STATUS.color, order: (maxOrder.rows[0]?.m ?? 0) + 1, spaceId: issue.spaceId };
+    await pool.query(
+      `INSERT INTO statuses (id, name, category, color, "order", "spaceId") VALUES ($1,$2,$3,$4,$5,$6)`,
+      [reopen.id, reopen.name, reopen.category, reopen.color, reopen.order, reopen.spaceId],
+    );
+    // The PATCH handler resolves status names/categories (history entry,
+    // resolvedAt) from this in-memory list, so the new row must be in it.
+    realStatuses.push(reopen);
+  }
+  return { statusId: reopen.id };
+}
+
+// Reopens `issueKey` if it is resolved, after a comment/attachment/worklog
+// was added to it. Runs the reopen as the same user, through the normal
+// PATCH handler (see AUTO_REOPEN_REQUESTS). Never throws: the activity that
+// triggered it has already been saved. Returns true if the ticket reopened.
+async function triggerAutoReopen(req: NextRequest, issueKey: string): Promise<boolean> {
+  try {
+    const headers = new Headers(req.headers);
+    headers.set('content-type', 'application/json');
+    headers.delete('content-length');
+    const synthetic = new NextRequest(new URL(`/api/issues/${encodeURIComponent(issueKey)}`, req.url), {
+      method: 'PATCH', headers, body: '{}',
+    });
+    AUTO_REOPEN_REQUESTS.add(synthetic);
+    const res = await handleJiraPgApi(synthetic, ['issues', issueKey], 'PATCH');
+    if (res.status >= 400) {
+      console.error(`[AutoReopen] ${issueKey}: reopen PATCH returned ${res.status}`);
+      return false;
+    }
+    const out = await res.json().catch(() => null);
+    return out?.autoReopened === true;
+  } catch (e: any) {
+    console.error(`[AutoReopen] ${issueKey}: failed:`, e?.message || e);
+    return false;
+  }
+}
+
+// Whether a PATCH body's prepared `data` changes anything on `issue` -- a
+// save that re-sends the same values (e.g. an editor blur) is not activity.
+function patchChangesIssue(data: Record<string, unknown>, issue: any): boolean {
+  const norm = (v: unknown): string => {
+    if (v === undefined || v === null || v === '') return '';
+    if (v instanceof Date) return String(v.getTime());
+    if (Array.isArray(v)) return JSON.stringify(v);
+    return String(v);
+  };
+  return Object.keys(data).some((k) => norm(data[k]) !== norm(issue[k]));
+}
+
 // Find previously RESOLVED issues with a similar summary (to detect recurring issues)
 async function findPreviouslyResolvedSimilar(spaceId: string, excludeId: string, summary: string): Promise<Array<{ key: string; cf_key: string; summary: string }>> {
   try {
@@ -13291,6 +13401,38 @@ async function _handleJiraPgApi(
     // call actually runs. undefined = no change, Date = stamp resolution,
     // null = clear it (reopened).
     let resolvedAtChange: Date | null | undefined = undefined;
+
+    // Auto-reopen (see buildAutoReopenStatusChange): a real edit to a
+    // resolved ticket, or a triggerAutoReopen request after a comment/
+    // attachment/worklog, becomes a status change to Reopen, handled by the
+    // status logic below exactly like a manual pick. Deliberately placed
+    // AFTER the queue-membership and worklog gates above: those gate the
+    // user's own status changes, and an edit the user was allowed to make
+    // must not be refused because of the reopen it causes. Not for a request
+    // that already changes status, background jobs, or the Jira import
+    // page's backfills (skipAutoReopen).
+    let autoReopened = false;
+    const isAutoReopenRequest = AUTO_REOPEN_REQUESTS.has(req);
+    if (
+      body.statusId === undefined && !body.queueStatusId && !isInternalJob && body.skipAutoReopen !== true &&
+      (isAutoReopenRequest || patchChangesIssue(data, issue) || (body.sanityBugType !== undefined && issue.parentKey))
+    ) {
+      try {
+        const reopenChange = await buildAutoReopenStatusChange(issue);
+        if (reopenChange) {
+          Object.assign(body, reopenChange);
+          autoReopened = true;
+          console.log(`[AutoReopen] ${issue.key}: resolved ticket updated -> reopening`, reopenChange);
+        }
+      } catch (e: any) {
+        console.error(`[AutoReopen] ${issue.key}: could not build reopen status:`, e?.message || e);
+      }
+    }
+    if (isAutoReopenRequest && !autoReopened) {
+      // Nothing to reopen (not resolved) -- don't touch updatedAt etc.
+      return json({ success: true, autoReopened: false });
+    }
+
     if (body.queueStatusId) {
       try {
         const qRow = await pool.query(`SELECT current_department, dept_statuses FROM issues WHERE key=$1 LIMIT 1`, [key]);
@@ -14504,7 +14646,7 @@ async function _handleJiraPgApi(
       fireConnectorEvent({ event: 'issue.updated', timestamp: new Date().toISOString(), issue: _issueBase }).catch(() => {});
     }
 
-    return json({ ...formatIssue(updated), sla: slaInstances, customFieldValues: {} });
+    return json({ ...formatIssue(updated), sla: slaInstances, customFieldValues: {}, autoReopened });
   }
 
   if (issueKeyMatch && method === 'DELETE') {
@@ -14911,7 +15053,11 @@ async function _handleJiraPgApi(
     await notifyCommentMentions(comment.body, { actorUserId: userId, actorName: commenterName, issueDisplayKey, issue });
     } catch (err: any) { console.error('[Comment notifications] Failed:', err?.message || err); } })();
 
+    // A comment on a resolved ticket reopens it (see triggerAutoReopen).
+    const commentReopened = await triggerAutoReopen(req, issue.key);
+
     return json({
+      autoReopened: commentReopened,
       id: comment.id,
       body: comment.body,
       isInternal: false,
@@ -14984,6 +15130,11 @@ async function _handleJiraPgApi(
     // genuinely saved (visible in the Worklog panel the whole time).
     // Awaited (not fire-and-forget like before) so the ordering is actually
     // guaranteed, not just usually-true.
+    //
+    // Logging work on a resolved ticket reopens it (see triggerAutoReopen).
+    // Done FIRST, for the same reason: the reopen is itself an update, and a
+    // worklog saved before it would look stale to that same gate.
+    const worklogReopened = await triggerAutoReopen(req, issue.key);
     await pool.query(`UPDATE issues SET "updatedAt"=NOW() WHERE id=$1`, [issue.id]).catch(() => {});
     const result = await pool.query(
       `INSERT INTO issue_worklogs (id, "issueId", department, "timeSpentMinutes", description, "workDate", "authorId", "authorName", "authorEmail", "createdAt")
@@ -14997,7 +15148,7 @@ async function _handleJiraPgApi(
         authorUser?.email ?? null,
       ]
     );
-    return json(result.rows[0]);
+    return json({ ...result.rows[0], autoReopened: worklogReopened });
   }
 
   // GET /worklogs -- cross-ticket worklog report, Jira's own "Logged work"
@@ -20049,7 +20200,10 @@ async function _handleJiraPgApi(
             },
           });
         } catch { /* history tracking should never break the upload */ }
-        return json({ id: att.id, url: att.url, originalName: att.filename, mimeType: att.mimeType, size: att.size, createdAt: att.createdAt });
+        // An attachment on a resolved ticket reopens it (see triggerAutoReopen).
+        const attachmentKey = (await pool.query(`SELECT key FROM issues WHERE id = $1`, [issueId])).rows[0]?.key || issueKey;
+        const attachmentReopened = await triggerAutoReopen(req, attachmentKey);
+        return json({ id: att.id, url: att.url, originalName: att.filename, mimeType: att.mimeType, size: att.size, createdAt: att.createdAt, autoReopened: attachmentReopened });
       } catch (e: any) {
         console.error('[attachments] upload error:', e);
         return json({ error: 'Upload failed', detail: e?.message }, 500);

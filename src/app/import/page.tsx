@@ -438,6 +438,8 @@ export default function ImportPage() {
             await api.updateIssue(issue.key, {
               ...(assigneeEmail ? { assigneeEmail } : {}),
               ...(reporterEmail ? { reporterEmail } : {}),
+              // A data backfill, not activity -- must not reopen resolved tickets.
+              skipAutoReopen: true,
             });
             updated++;
           }
@@ -524,7 +526,8 @@ export default function ImportPage() {
               }
             }
             if (Object.keys(patch).length > 0) {
-              await api.updateIssue(issue.key, patch);
+              // A data backfill, not activity -- must not reopen resolved tickets.
+              await api.updateIssue(issue.key, { ...patch, skipAutoReopen: true });
               updated++;
             }
           }

@@ -586,7 +586,7 @@ export default function IssueDetailPage() {
     if (!minutes) { setWorklogError('Enter a valid time spent, e.g. 30 (minutes) or 1h 30m.'); return; }
     setWorklogSubmitting(true);
     try {
-      await api.addWorklog(issueKey, {
+      const savedWorklog = await api.addWorklog(issueKey, {
         department: (issue as any)?.current_department || '',
         timeSpentMinutes: minutes,
         description: worklogDesc.trim() || undefined,
@@ -595,6 +595,9 @@ export default function IssueDetailPage() {
       setWorklogHours(''); setWorklogDesc(''); setWorklogDate(new Date().toISOString().slice(0, 10));
       setWorklogFormOpen(false);
       loadWorklogs();
+      // Logging work on a resolved ticket reopens it server-side -- refresh
+      // so the status and History show Reopen.
+      if (savedWorklog?.autoReopened) loadIssue(issueKey);
     } catch (e: any) {
       setWorklogError(e?.message || 'Failed to log work. Please try again.');
     } finally {
@@ -613,7 +616,7 @@ export default function IssueDetailPage() {
     if (!minutes) { setWorklogGateError('Enter a valid time spent, e.g. 30 (minutes) or 1h 30m.'); return; }
     setWorklogGateSubmitting(true);
     try {
-      await api.addWorklog(issueKey, {
+      const savedWorklog = await api.addWorklog(issueKey, {
         department: (issue as any)?.current_department || '',
         timeSpentMinutes: minutes,
         description: worklogGateDesc.trim() || undefined,
@@ -624,6 +627,14 @@ export default function IssueDetailPage() {
       setWorklogRequiredModal(null);
       const freshWorklogs = await api.getWorklogs(issueKey).catch(() => []);
       setWorklogs(Array.isArray(freshWorklogs) ? freshWorklogs : []);
+      // If this worklog reopened a resolved ticket (server-side auto-reopen)
+      // and the status being picked was Reopen itself, it's already there --
+      // re-applying it would only log a "Reopen -> Reopen" history entry.
+      const pendingTarget = spaceStatuses.find(s => s.id === pendingStatusId);
+      if (savedWorklog?.autoReopened && /^re-?open(ed)?$/i.test(String(pendingTarget?.name || '').trim())) {
+        await loadIssue(issueKey);
+        return;
+      }
       await handleStatusChange(pendingStatusId, true);
     } catch (e: any) {
       setWorklogGateError(e?.message || 'Failed to log work. Please try again.');
@@ -1271,7 +1282,11 @@ export default function IssueDetailPage() {
       currentIssue: s.currentIssue ? { ...s.currentIssue, [key]: newVal } as any : s.currentIssue,
     }));
     setEditingCustomField(null);
-    api.updateIssue(issueKey, { [key]: newVal }).catch((e: any) => {
+    api.updateIssue(issueKey, { [key]: newVal }).then((res: any) => {
+      // Editing a resolved ticket reopens it server-side -- refresh so the
+      // status and History show Reopen.
+      if (res?.autoReopened) loadIssue(issueKey);
+    }).catch((e: any) => {
       console.error(`Save ${key} failed`, e);
       useStore.setState(s => ({
         currentIssue: s.currentIssue ? { ...s.currentIssue, [key]: prevValue } as any : s.currentIssue,
