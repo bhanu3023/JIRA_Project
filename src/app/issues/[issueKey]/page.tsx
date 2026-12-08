@@ -403,6 +403,17 @@ export default function IssueDetailPage() {
   // modal exists so the user gets a clear "log work to continue" prompt
   // instead of a generic alert() after a rejected request.
   const [worklogRequiredModal, setWorklogRequiredModal] = useState<{ pendingStatusId: string } | null>(null);
+  // Remembers that a worklog was already logged for THIS pending resolve
+  // attempt (keyed by the target statusId) so that when it's blocked again
+  // right after by the mandatory Root Cause/Fix Description fields modal,
+  // retrying the same resolve once those are filled in doesn't ask for a
+  // second, redundant worklog entry -- confirmed for real: without this, the
+  // gate fired again on the retry since it has no memory of the worklog just
+  // logged a moment earlier for the exact same attempt. Cleared the moment
+  // the transition actually commits (see the two commit sites below), so a
+  // genuinely later status change (e.g. reopen then resolve again) still
+  // correctly requires its own fresh worklog.
+  const worklogSatisfiedStatusIdRef = useRef<string | null>(null);
   const [worklogGateHours, setWorklogGateHours] = useState('');
   const [worklogGateDesc, setWorklogGateDesc] = useState('');
   const [worklogGateDate, setWorklogGateDate] = useState(() => todayLocalDate());
@@ -623,6 +634,7 @@ export default function IssueDetailPage() {
         workDate: workDateToIso(worklogGateDate),
       });
       const pendingStatusId = worklogRequiredModal.pendingStatusId;
+      worklogSatisfiedStatusIdRef.current = pendingStatusId;
       setWorklogGateHours(''); setWorklogGateDesc(''); setWorklogGateDate(todayLocalDate());
       setWorklogRequiredModal(null);
       const freshWorklogs = await api.getWorklogs(issueKey).catch(() => []);
@@ -1618,7 +1630,8 @@ export default function IssueDetailPage() {
       !isStartingWork &&
       currentDeptForWorklogGate &&
       DEPTS_REQUIRING_WORKLOG_EVERY_CHANGE.includes(currentDeptForWorklogGate.toLowerCase()) &&
-      statusId !== getEffectiveIssueStatus(issue as any).id
+      statusId !== getEffectiveIssueStatus(issue as any).id &&
+      worklogSatisfiedStatusIdRef.current !== statusId
     ) {
       setWorklogRequiredModal({ pendingStatusId: statusId });
       return;
@@ -1690,6 +1703,7 @@ export default function IssueDetailPage() {
         }));
         setShowStatusDropdown(false);
         pendingUpdateRef.current = true;
+        worklogSatisfiedStatusIdRef.current = null;
         try {
           await api.updateIssue(issueKey, {
             queueStatusId: statusId,
@@ -1727,6 +1741,7 @@ export default function IssueDetailPage() {
     // separately instead of together). Parse the target department straight
     // from the status name so both update in the same optimistic patch.
     const routedMatch = targetStatus?.name?.match(/^(?:waiting\s+for|routed\s+to)\s+(.+)$/i);
+    worklogSatisfiedStatusIdRef.current = null;
     await handleUpdate('statusId', statusId, targetStatus
       ? {
           status: { id: targetStatus.id, name: targetStatus.name, category: (targetStatus as any).category, color: (targetStatus as any).color },
