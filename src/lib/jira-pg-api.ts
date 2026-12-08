@@ -4206,6 +4206,26 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       const startedAt = isResolved
         ? new Date(issue.createdAt).toISOString()
         : rawStartedAt;
+      // Tickets with no real per-department SLA tracking (non-dept-queue
+      // boards like SAT_Board, where current_department is never set) never
+      // get a dept_sla_log entry -- priorElapsedMs above is always 0 for
+      // them, which made every resolved/paused ticket here read as "0ms
+      // elapsed, never breached" no matter how long it actually took.
+      // Confirmed for real on CF-36091 (SAT_Board, space-wide "Time to
+      // Resolution" policy): resolved in ~3h26m, but the panel showed
+      // "Resolved in 0m — within the SLA goal" and "Actively worked: 0m".
+      // Falls back to real wall-clock elapsed (createdAt -> resolvedAt, or
+      // -> now while paused) only when there's no log entry at all -- a
+      // genuine dept-queue ticket's remainingBudgetMs/dueTime math above is
+      // untouched, since this never feeds back into that.
+      const realElapsedMs = deptLogEntry
+        ? null
+        : isResolved && (issue as any).resolvedAt
+        ? Math.max(0, new Date((issue as any).resolvedAt).getTime() - new Date(startedAt).getTime())
+        : isPaused
+        ? Math.max(0, Date.now() - new Date(rawStartedAt).getTime())
+        : null;
+      const effectiveElapsedMs = realElapsedMs !== null ? realElapsedMs : priorElapsedMs;
       // Paused SLAs are never breached — clock stopped. Resolving a ticket
       // must never ERASE a breach that already happened before it was
       // resolved -- forcing this to false unconditionally once resolved hid
@@ -4226,7 +4246,7 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       const rawIsBreached = isSlaInstanceBreached({
         isResolved,
         isPaused,
-        priorElapsedMs,
+        priorElapsedMs: effectiveElapsedMs,
         durationMs,
         hasDeptLogEntry: !!deptLogEntry,
         jiraSlaBreached: !!(issue as any).jira_sla_breached,
@@ -4271,7 +4291,7 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
         // spent in Dev and 38s in Infra) for a Migration breach that was
         // actually only 4h6m38s of real Migration time against its 4h goal
         // -- a 6-minute overage reading as if it were nearly double budget.
-        actualElapsedMs: priorElapsedMs,
+        actualElapsedMs: effectiveElapsedMs,
         isNotified,
         waived: !!waiver,
         waivedByName: waiver?.waivedByName || null,
