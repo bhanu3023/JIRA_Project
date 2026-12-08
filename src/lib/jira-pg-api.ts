@@ -1794,6 +1794,137 @@ async function runDailyConsistencyCheck(): Promise<{ mbrFiltersIssues: string[];
   return { mbrFiltersIssues, slaHealthIssues, checkedAt };
 }
 
+// ── Daily worklog digest email ──────────────────────────────────────────────
+// Every morning, emails one summary of the PREVIOUS day's (IST) worklogs:
+// ticket worklogs (issue_worklogs) and Worklog-page activity entries
+// (activity_worklogs), grouped by person with totals.
+// Recipients: app_settings 'worklog_digest_recipients' (comma-separated).
+// Until that is set, it goes only to the default below, so the report
+// can be checked before anyone else receives it.
+const WORKLOG_DIGEST_DEFAULT_RECIPIENTS = ['bharath.tummaganti@cloudfuze.com'];
+const WORKLOG_DIGEST_RECIPIENTS_KEY = 'worklog_digest_recipients';
+const WORKLOG_DIGEST_LAST_SENT_KEY = 'worklog_digest_last_sent_date';
+// Send time, IST. Checked every 15 minutes from instrumentation.ts, so the
+// mail lands between 09:00 and 09:15.
+const WORKLOG_DIGEST_SEND_HOUR_IST = 9;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+const istDateString = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+const escHtml = (s: any) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+const fmtMinutes = (m: number) => {
+  const h = Math.floor(m / 60), mm = Math.round(m % 60);
+  return h ? (mm ? `${h}h ${mm}m` : `${h}h`) : `${mm}m`;
+};
+
+async function getWorklogDigestRecipients(): Promise<string[]> {
+  try {
+    const r = await pool.query(`SELECT value FROM app_settings WHERE key = $1`, [WORKLOG_DIGEST_RECIPIENTS_KEY]);
+    const list = String(r.rows[0]?.value || '')
+      .split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+    if (list.length) return Array.from(new Set(list));
+  } catch { /* table may not exist yet -- use the default */ }
+  return WORKLOG_DIGEST_DEFAULT_RECIPIENTS;
+}
+
+/** Builds and sends the digest for one IST day ("YYYY-MM-DD", default
+ *  yesterday). opts.scheduled: only send if it's past the send hour and
+ *  not already sent today -- claimed atomically, so a restart or a second
+ *  server instance never sends it twice. */
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[] } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number }> {
+  const now = new Date();
+  const todayIst = istDateString(now);
+  const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
+    ? opts.date
+    : istDateString(new Date(now.getTime() - 24 * 3600_000));
+  const recipients = opts.to?.length ? opts.to : await getWorklogDigestRecipients();
+
+  if (opts.scheduled) {
+    const istHour = new Date(now.getTime() + IST_OFFSET_MS).getUTCHours();
+    if (istHour < WORKLOG_DIGEST_SEND_HOUR_IST) return { sent: false, reason: 'before send time', date, recipients, entries: 0, totalMinutes: 0 };
+    await pool.query(`CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW())`);
+    const claim = await pool.query(
+      `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+       WHERE app_settings.value IS DISTINCT FROM EXCLUDED.value
+       RETURNING key`,
+      [WORKLOG_DIGEST_LAST_SENT_KEY, todayIst]
+    );
+    if (!claim.rows.length) return { sent: false, reason: 'already sent today', date, recipients, entries: 0, totalMinutes: 0 };
+  }
+
+  const start = new Date(`${date}T00:00:00+05:30`);
+  const end = new Date(start.getTime() + 24 * 3600_000);
+  const [ticketRows, activityRows] = await Promise.all([
+    pool.query(
+      `SELECT wl."authorId", wl."authorName", wl."authorEmail", wl."timeSpentMinutes", wl.description, wl.department,
+              iss.key AS "issueKey", iss.summary AS "issueSummary"
+       FROM issue_worklogs wl JOIN issues iss ON iss.id = wl."issueId"
+       WHERE wl."workDate" >= $1 AND wl."workDate" < $2
+       ORDER BY wl."authorName", wl."workDate"`,
+      [start, end]
+    ),
+    pool.query(
+      `SELECT "userId" AS "authorId", "authorName", "authorEmail", "timeSpentMinutes", description, "activityType", "customReason", queue
+       FROM activity_worklogs
+       WHERE "workDate" >= $1 AND "workDate" < $2
+       ORDER BY "authorName", "workDate"`,
+      [start, end]
+    ).catch(() => ({ rows: [] as any[] })),
+  ]);
+
+  type Line = { what: string; detail: string; queue: string; minutes: number };
+  const people = new Map<string, { name: string; email: string; lines: Line[]; total: number }>();
+  const add = (r: any, line: Line) => {
+    const k = r.authorId || r.authorEmail || r.authorName || 'unknown';
+    if (!people.has(k)) people.set(k, { name: r.authorName || r.authorEmail || 'Unknown', email: r.authorEmail || '', lines: [], total: 0 });
+    const p = people.get(k)!;
+    p.lines.push(line);
+    p.total += line.minutes;
+  };
+  for (const r of ticketRows.rows) {
+    add(r, { what: `${r.issueKey} — ${r.issueSummary || ''}`, detail: r.description || '', queue: r.department || '', minutes: Number(r.timeSpentMinutes) || 0 });
+  }
+  for (const r of activityRows.rows) {
+    const what = r.activityType === 'Others' && r.customReason ? `Others: ${r.customReason}` : r.activityType;
+    add(r, { what, detail: r.description || '', queue: r.queue || '', minutes: Number(r.timeSpentMinutes) || 0 });
+  }
+  const list = Array.from(people.values()).sort((a, b) => a.name.localeCompare(b.name));
+  const entries = ticketRows.rows.length + activityRows.rows.length;
+  const totalMinutes = list.reduce((s, p) => s + p.total, 0);
+
+  const dayLabel = new Date(`${date}T12:00:00+05:30`).toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || '';
+  const td = 'padding:6px 8px;border-bottom:1px solid #EBECF0;font-size:13px;vertical-align:top';
+  const th = 'padding:6px 8px;border-bottom:2px solid #DFE1E6;font-size:12px;text-align:left;color:#5E6C84';
+  const summaryRows = list.map((p) => `<tr><td style="${td}">${escHtml(p.name)}</td><td style="${td};text-align:right">${p.lines.length}</td><td style="${td};text-align:right;font-weight:600">${fmtMinutes(p.total)}</td></tr>`).join('');
+  const detailBlocks = list.map((p) => `
+    <h3 style="margin:24px 0 6px;font-size:15px">${escHtml(p.name)} <span style="color:#5E6C84;font-weight:normal">· ${fmtMinutes(p.total)}</span></h3>
+    <table style="border-collapse:collapse;width:100%">
+      <tr><th style="${th}">Ticket / Activity</th><th style="${th}">Queue</th><th style="${th}">Description</th><th style="${th};text-align:right">Time</th></tr>
+      ${p.lines.map((l) => {
+        const keyMatch = l.what.match(/^([A-Z][A-Z0-9]+-\d+) — /);
+        const what = keyMatch && appUrl
+          ? `<a href="${escHtml(`${appUrl}/issues/${keyMatch[1]}`)}" style="color:#0052CC;text-decoration:none">${escHtml(keyMatch[1])}</a> — ${escHtml(l.what.slice(keyMatch[0].length))}`
+          : escHtml(l.what);
+        return `<tr><td style="${td}">${what}</td><td style="${td}">${escHtml(l.queue)}</td><td style="${td};color:#42526E">${escHtml(l.detail)}</td><td style="${td};text-align:right;white-space:nowrap">${fmtMinutes(l.minutes)}</td></tr>`;
+      }).join('')}
+    </table>`).join('');
+  const html = `<div style="font-family:Arial,sans-serif;max-width:900px;color:#172B4D">
+    <h2 style="margin:0 0 4px">Worklog summary — ${escHtml(dayLabel)}</h2>
+    <p style="color:#5E6C84;font-size:13px;margin:0 0 16px">${list.length} ${list.length === 1 ? 'person' : 'people'} · ${entries} ${entries === 1 ? 'entry' : 'entries'} · ${fmtMinutes(totalMinutes)} logged in total</p>
+    ${list.length ? `<table style="border-collapse:collapse;min-width:360px">
+      <tr><th style="${th}">Person</th><th style="${th};text-align:right">Entries</th><th style="${th};text-align:right">Time</th></tr>
+      ${summaryRows}
+    </table>${detailBlocks}` : '<p style="font-size:13px">No work was logged on this day.</p>'}
+  </div>`;
+  const text = [`Worklog summary — ${dayLabel}`, `${list.length} people, ${entries} entries, ${fmtMinutes(totalMinutes)} total`, '',
+    ...list.flatMap((p) => [`${p.name} — ${fmtMinutes(p.total)}`, ...p.lines.map((l) => `  ${fmtMinutes(l.minutes)}  ${l.what}${l.detail ? ` — ${l.detail}` : ''}`), ''])].join('\n');
+
+  await sendNotification(recipients, `Worklog summary — ${dayLabel}`, html, text);
+  console.log(`[WorklogDigest] ${date} — ${entries} entries, ${fmtMinutes(totalMinutes)}, sent to ${recipients.join(', ')}`);
+  return { sent: true, date, recipients, entries, totalMinutes };
+}
+
 function stripRichTextToPlain(html: string): string {
   return String(html || '')
     .replace(/<[^>]+>/g, ' ')
@@ -7276,7 +7407,7 @@ async function _handleJiraPgApi(
   // to send -- they authenticate with this per-process secret instead (see
   // internal-job-secret.ts). Scoped to one specific path rather than a
   // blanket bypass, since anything landing here has no session to audit.
-  const isInternalJob = (path === 'jira-issue-sync' || path === 'admin/backfill-client-names' || path === 'admin/backfill-updated-at' || path === 'admin/backfill-sla-breach' || path === 'admin/backfill-root-cause-fix-description' || path === 'admin/daily-consistency-check' || path === 'admin/ai-suggestion-scan')
+  const isInternalJob = (path === 'jira-issue-sync' || path === 'admin/backfill-client-names' || path === 'admin/backfill-updated-at' || path === 'admin/backfill-sla-breach' || path === 'admin/backfill-root-cause-fix-description' || path === 'admin/daily-consistency-check' || path === 'admin/ai-suggestion-scan' || path === 'admin/worklog-digest')
     && req.headers.get('x-internal-job-secret') === INTERNAL_JOB_SECRET;
 
   if (!userId && !isPublicPath && !isInternalJob) {
@@ -19672,6 +19803,46 @@ async function _handleJiraPgApi(
       console.error('[daily-consistency-check] failed:', e?.message || e);
       return json({ error: 'Check failed', details: e?.message }, 500);
     }
+  }
+
+  // POST /admin/worklog-digest -- the daily worklog summary email (see
+  // runWorklogDigest). instrumentation.ts calls it every 15 minutes with
+  // ?scheduled=true; it only sends once a day, after 09:00 IST. An admin can
+  // also call it by hand to send one now:
+  //   ?date=YYYY-MM-DD  the IST day to report (default: yesterday)
+  //   ?to=<comma-separated addresses>  send just to these, this once
+  // GET / PUT /admin/worklog-digest/recipients -- read or set who gets it
+  // (body: { recipients: [<address>, ...] }).
+  if (path === 'admin/worklog-digest' && method === 'POST') {
+    if (!isAdmin) return json({ error: 'Admin only' }, 403);
+    try {
+      const to = (url.searchParams.get('to') || '').split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter((e) => e.includes('@'));
+      const result = await runWorklogDigest({
+        date: url.searchParams.get('date') || undefined,
+        scheduled: url.searchParams.get('scheduled') === 'true',
+        to: to.length ? to : undefined,
+      });
+      return json(result);
+    } catch (e: any) {
+      console.error('[worklog-digest] failed:', e?.message || e);
+      return json({ error: 'Worklog digest failed', details: e?.message }, 500);
+    }
+  }
+  if (path === 'admin/worklog-digest/recipients' && (method === 'GET' || method === 'PUT')) {
+    if (!isAdmin) return json({ error: 'Admin only' }, 403);
+    if (method === 'PUT') {
+      const body = await readJson(req);
+      const list: string[] = (Array.isArray(body.recipients) ? body.recipients : String(body.recipients || '').split(/[,;\s]+/))
+        .map((e: any) => String(e).trim().toLowerCase())
+        .filter((e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+      await pool.query(`CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW())`);
+      await pool.query(
+        `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [WORKLOG_DIGEST_RECIPIENTS_KEY, Array.from(new Set(list)).join(',')]
+      );
+    }
+    return json({ recipients: await getWorklogDigestRecipients() });
   }
 
   // POST /admin/ai-suggestion-scan -- runs automatically every 30 minutes

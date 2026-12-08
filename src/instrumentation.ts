@@ -244,6 +244,25 @@ export async function register() {
     }
   }
 
+  // Daily worklog summary email. Called every 15 minutes; the endpoint
+  // itself decides whether it's time (after 09:00 IST) and whether today's
+  // mail already went out, so restarts never skip or repeat a day. See
+  // runWorklogDigest in jira-pg-api.ts.
+  async function runWorklogDigest(label: string): Promise<void> {
+    try {
+      const { INTERNAL_JOB_SECRET } = await import('@/lib/internal-job-secret');
+      const res = await fetch(`${internalUrl}/api/admin/worklog-digest?scheduled=true`, {
+        method: 'POST',
+        headers: { 'x-internal-job-secret': INTERNAL_JOB_SECRET },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.sent) console.log(`[WorklogDigest] ${label} — sent for ${data.date} (${data.entries} entries) to ${(data.recipients || []).length} recipient(s).`);
+      else if (!res.ok) console.error(`[WorklogDigest] ${label} — HTTP ${res.status}:`, data.error || data.details);
+    } catch (err) {
+      console.error(`[WorklogDigest] ${label} — failed:`, err);
+    }
+  }
+
   // Fire-and-forget: schedule the boot-time run and both 5-minute intervals,
   // but do NOT await any of it here — see the note above for why.
   setTimeout(() => {
@@ -278,5 +297,9 @@ export async function register() {
     // hammer the LLM API on a tight loop. Each run is already capped
     // (maxPerRun=15, see runAiSuggestionScan) and paced between calls.
     setInterval(() => { runAiSuggestionScan('Periodic'); }, 30 * 60 * 1000);
+
+    // Daily worklog email -- checked every 15 minutes, sent once a day.
+    runWorklogDigest('Boot');
+    setInterval(() => { runWorklogDigest('Periodic'); }, 15 * 60 * 1000);
   }, 8000);
 }
