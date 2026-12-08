@@ -749,7 +749,7 @@ pool.query(`
   )
 `).catch(() => {});
 pool.query(`CREATE INDEX IF NOT EXISTS issue_worklogs_issue_idx ON issue_worklogs ("issueId")`).catch(() => {});
-// Non-ticket activity worklog -- the Worklog page's "Ticket Worklog" tab.
+// Non-ticket activity worklog -- the Worklog page's "Task worklog" tab.
 // Deliberately NOT tied to an issueId (unlike issue_worklogs above): this
 // logs general work (training, meetings, reports, etc. -- a fixed list of
 // activity types, plus a free-text "Others" reason) that doesn't belong
@@ -2010,7 +2010,7 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     return `
     <h3 style="margin:24px 0 8px;font-size:16px">${escHtml(team.name)} team <span style="color:#5E6C84;font-weight:normal;font-size:13px">· ${teamLogged} of ${teamCount} logged · ${fmtMinutes(teamTotal)}</span></h3>
     <table style="border-collapse:collapse;width:100%;max-width:760px">
-      <tr><th style="${th}">Name</th><th style="${th}">Role</th><th style="${th};${num}">Ticket worklogs</th><th style="${th};${num}">Other activities</th><th style="${th};${num}">Total</th></tr>
+      <tr><th style="${th}">Name</th><th style="${th}">Role</th><th style="${th};${num}">Ticket worklog</th><th style="${th};${num}">Task worklog</th><th style="${th};${num}">Total</th></tr>
       ${body}
       <tr><td colspan="2" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} total</td>
         <td style="${td};${num};font-weight:700;background:#F4F5F7">${timeCell(teamTicket)}</td>
@@ -2020,7 +2020,7 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   }).join('');
   const html = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
     <h2 style="margin:0 0 4px">Worklog summary — ${escHtml(dayLabel)}</h2>
-    <p style="color:#5E6C84;font-size:13px;margin:0">Time logged by the ENT and SMB teams. "Other activities" are entries from the Worklog page's Ticket Worklog tab.</p>
+    <p style="color:#5E6C84;font-size:13px;margin:0">Time logged by the ENT and SMB teams. Ticket worklog: time logged on tickets. Task worklog: time logged for work outside tickets (calls, meetings, monitoring migrations, etc.).</p>
     ${teamTables}
   </div>`;
   const text = textLines.join('\n');
@@ -15491,7 +15491,7 @@ async function _handleJiraPgApi(
   // view. Admin-only by default -- a regular user never sees another
   // person's logged hours across every space here, by explicit request.
   // (Briefly opened to everyone, then explicitly reverted back to
-  // admin-only -- the "Ticket Worklog" tab/GET /activity-worklogs is the
+  // admin-only -- the "Task worklog" tab/GET /activity-worklogs is the
   // one meant for all users.) can_view_worklog is the same narrow,
   // per-person additive grant as can_view_mbr -- unlocks just this tab for
   // one named person without making them a full admin.
@@ -15574,7 +15574,7 @@ async function _handleJiraPgApi(
     return json({ ok: true });
   }
 
-  // POST /activity-worklogs -- the Worklog page's "Ticket Worklog" tab Create
+  // POST /activity-worklogs -- the Worklog page's "Task worklog" tab Create
   // form. One request, batched across every activity the person checked in
   // that one form submission (one time entry per activity type selected),
   // all sharing the same workDate.

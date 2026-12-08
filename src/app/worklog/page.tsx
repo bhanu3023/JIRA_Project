@@ -7,7 +7,7 @@ import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT } from '@/lib/t
 import { useStore } from '@/store';
 import { Clock, Calendar, X, Search, ChevronDown, Plus, Trash2, Download } from 'lucide-react';
 
-// The fixed activity list for the "Ticket Worklog" tab's Create form --
+// The fixed activity list for the "Task worklog" tab's Create form --
 // non-ticket work that still deserves a logged, reportable time entry.
 // "Others" is the one type that also needs a free-text reason, handled
 // specially wherever this list is used.
@@ -234,7 +234,7 @@ function UserSearchSelect({
   );
 }
 
-// ── Ticket Worklog tab ──────────────────────────────────────────────────
+// ── Task worklog tab ──────────────────────────────────────────────────
 // A personal, non-ticket activity log (training, meetings, reports, etc.)
 // -- separate from the ticket-scoped Worklog tab above. Self-contained
 // (own state/fetching/modal) so it doesn't need to touch WorklogPage's
@@ -570,8 +570,8 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
       Time: formatMinutes(e.timeSpentMinutes),
       Notes: e.description || '',
     }));
-    return downloadWorkbook(`ticket-worklog_${dateFrom || 'start'}_to_${dateTo || 'today'}.xlsx`, [
-      { name: 'Ticket Worklog', rows },
+    return downloadWorkbook(`task-worklog_${dateFrom || 'start'}_to_${dateTo || 'today'}.xlsx`, [
+      { name: 'Task worklog', rows },
       { name: 'Per person', rows: perPersonRows(visibleEntries) },
     ]);
   };
@@ -887,8 +887,8 @@ export default function WorklogPage() {
       Total: formatMinutes(g.totalMinutes),
       Entries: g.entries.length,
     }));
-    return downloadWorkbook(`worklog_${dateFrom || 'start'}_to_${dateTo || 'today'}.xlsx`, [
-      { name: 'Worklog', rows },
+    return downloadWorkbook(`ticket-worklog_${dateFrom || 'start'}_to_${dateTo || 'today'}.xlsx`, [
+      { name: 'Ticket worklog', rows },
       { name: 'Per ticket', rows: byTicket },
       { name: 'Per person', rows: perPersonRows(filteredRows) },
     ]);
@@ -908,12 +908,12 @@ export default function WorklogPage() {
           {canSeeWorklogTab && (
             <button onClick={() => setMainTab('worklog')}
               className={`py-3 text-[13px] font-semibold border-b-2 transition-colors ${mainTab === 'worklog' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
-              Worklog
+              Ticket worklog
             </button>
           )}
           <button onClick={() => setMainTab('ticket')}
             className={`py-3 text-[13px] font-semibold border-b-2 transition-colors ${mainTab === 'ticket' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
-            Ticket Worklog
+            Task worklog
           </button>
         </div>
       </div>

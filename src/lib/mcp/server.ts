@@ -315,7 +315,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool('list_activity_worklogs', {
     title: 'Activity worklog (non-ticket work)',
-    description: 'The "Ticket Worklog" tab: what people logged as daily activities (meetings, automation, KB writing, client calls, etc.), with hours. Filter by person, date range, space and department/queue.',
+    description: 'The "Task worklog" tab on the Worklog page: what people logged as daily activities (meetings, automation, KB writing, client calls, etc.), with hours. Filter by person, date range, space and department/queue.',
     inputSchema: {
       from: z.string().describe('YYYY-MM-DD (IST)'),
       to: z.string().describe('YYYY-MM-DD (IST)'),
