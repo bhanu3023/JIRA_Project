@@ -21,7 +21,6 @@ const ACTIVITY_TYPES = [
   'Validate mappings and start migrations',
   'Attend the daily meeting on updates',
   'Hand off to the next shift',
-  'Create tickets',
   'Write KB articles',
   'Investigate issues',
   'Join client calls',
@@ -49,9 +48,10 @@ const DEV_ACTIVITY_TYPES = [
 
 const HELPING_ON_TICKETS = 'Helping Team Members on tickets (Add Ticket Number Which Ticket You helped)';
 const RETRIES_FAILED_IN_UI = 'Worked on retries failed in the UI';
-// Former name of "Monitor migrations" -- no longer offered on Create, but
-// entries logged under it still exist, so keep it in the Activity filter.
-const LEGACY_ACTIVITY_TYPES = ['Monitor migrations and retry failed items from the UI'];
+// No longer offered on Create, but entries logged under them still exist,
+// so keep them in the Activity filter. ("Monitor migrations and retry..."
+// is the former name of "Monitor migrations".)
+const LEGACY_ACTIVITY_TYPES = ['Monitor migrations and retry failed items from the UI', 'Create tickets'];
 
 // People whose role is on the Migration team. They always get the Migration
 // activity list and never count under the Dev queue, even if they're also
@@ -241,10 +241,13 @@ function UserSearchSelect({
 // (own state/fetching/modal) so it doesn't need to touch WorklogPage's
 // already-large existing state.
 
-type DraftEntry = { activityType: string; timeSpent: string; customReason: string; description: string };
+// One Time / Notes row. A checked activity starts with one row; "+ Add"
+// appends more, and each row is saved as its own entry.
+type DraftEntry = { rowId: number; timeSpent: string; customReason: string; description: string };
 
-function emptyDraft(activityType: string): DraftEntry {
-  return { activityType, timeSpent: '', customReason: '', description: '' };
+let draftRowSeq = 0;
+function emptyDraft(): DraftEntry {
+  return { rowId: ++draftRowSeq, timeSpent: '', customReason: '', description: '' };
 }
 
 function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces }: {
@@ -255,7 +258,7 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
   spaces: { key: string; name?: string }[];
 }) {
   const [workDate, setWorkDate] = useState(() => isoDate(new Date()));
-  const [selected, setSelected] = useState<Record<string, DraftEntry>>({});
+  const [selected, setSelected] = useState<Record<string, DraftEntry[]>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -301,27 +304,39 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
     setSelected((prev) => {
       const next = { ...prev };
       if (next[activityType]) delete next[activityType];
-      else next[activityType] = emptyDraft(activityType);
+      else next[activityType] = [emptyDraft()];
       return next;
     });
   };
 
-  const updateDraft = (activityType: string, patch: Partial<DraftEntry>) => {
-    setSelected((prev) => ({ ...prev, [activityType]: { ...prev[activityType], ...patch } }));
+  const updateDraft = (activityType: string, rowId: number, patch: Partial<DraftEntry>) => {
+    setSelected((prev) => ({ ...prev, [activityType]: (prev[activityType] || []).map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)) }));
+  };
+  const addRow = (activityType: string) => {
+    setSelected((prev) => ({ ...prev, [activityType]: [...(prev[activityType] || []), emptyDraft()] }));
+  };
+  // Removing the last row unchecks the activity.
+  const removeRow = (activityType: string, rowId: number) => {
+    setSelected((prev) => {
+      const rows = (prev[activityType] || []).filter((r) => r.rowId !== rowId);
+      const next = { ...prev };
+      if (rows.length) next[activityType] = rows; else delete next[activityType];
+      return next;
+    });
   };
 
   const handleSave = async () => {
     if (needsQueue && !choiceQueue) { setError('Select the queue you are logging this work for.'); return; }
-    const drafts = Object.values(selected);
+    const drafts = activityTypes.flatMap((activityType) => (selected[activityType] || []).map((d) => ({ ...d, activityType })));
     if (!drafts.length) { setError('Select at least one activity.'); return; }
     const entries: Array<{ activityType: string; customReason?: string; timeSpentMinutes: number; description?: string }> = [];
     for (const d of drafts) {
       // A plain number is minutes (the default unit); "1h 30m" etc. also work.
       const total = parseTimeSpent(d.timeSpent) || 0;
-      if (total <= 0) { setError(`Enter time spent for "${d.activityType}", e.g. 30 (minutes) or 1h 30m.`); return; }
-      if (d.activityType === 'Others' && !d.customReason.trim()) { setError('Enter a reason for "Others".'); return; }
+      if (total <= 0) { setError(`Enter time spent for every "${d.activityType}" row, e.g. 30 (minutes) or 1h 30m.`); return; }
+      if (d.activityType === 'Others' && !d.customReason.trim()) { setError('Enter a reason for every "Others" row.'); return; }
       if (d.activityType === HELPING_ON_TICKETS && !d.description.trim()) { setError('Enter the ticket number(s) you helped on in Notes.'); return; }
-      if (d.activityType === RETRIES_FAILED_IN_UI && !d.description.trim()) { setError(`Enter Notes for "${RETRIES_FAILED_IN_UI}".`); return; }
+      if (d.activityType === RETRIES_FAILED_IN_UI && !d.description.trim()) { setError(`Enter Notes for every "${RETRIES_FAILED_IN_UI}" row.`); return; }
       entries.push({
         activityType: d.activityType,
         customReason: d.activityType === 'Others' ? d.customReason.trim() : undefined,
@@ -376,11 +391,11 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
             </div>
           )}
 
-          <p className="text-[12px] text-gray-500 font-medium mb-2">Select what you worked on — check each one that applies, then log time for it.</p>
+          <p className="text-[12px] text-gray-500 font-medium mb-2">Select what you worked on — check each one that applies, then log time for it. Use + Add to log more than one entry for the same activity.</p>
           <div className="space-y-2">
             {activityTypes.map((activityType) => {
-              const checked = !!selected[activityType];
-              const draft = selected[activityType];
+              const rows = selected[activityType];
+              const checked = !!rows?.length;
               return (
                 <div key={activityType} className={`rounded-lg border ${checked ? 'border-blue-300 bg-blue-50/40' : 'border-gray-200'}`}>
                   <label className="flex items-center gap-2.5 px-3 py-2.5 cursor-pointer">
@@ -388,30 +403,42 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
                       className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 flex-shrink-0" />
                     <span className="text-[13px] text-gray-800">{activityType}</span>
                   </label>
-                  {checked && draft && (
-                    <div className="px-3 pb-3 pt-1 space-y-2 border-t border-blue-100">
-                      <div className="flex items-center gap-2">
-                        <label className="text-[11px] text-gray-500 font-medium w-20">Time spent</label>
-                        <input type="text" placeholder={TIME_SPENT_PLACEHOLDER} title={TIME_SPENT_HINT} value={draft.timeSpent}
-                          onChange={(e) => updateDraft(activityType, { timeSpent: e.target.value })}
-                          className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                      </div>
-                      {activityType === 'Others' && (
-                        <div className="flex items-center gap-2">
-                          <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Reason</label>
-                          <input type="text" placeholder="What did you work on?" value={draft.customReason}
-                            onChange={(e) => updateDraft(activityType, { customReason: e.target.value })}
-                            className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  {checked && rows && (
+                    <div className="px-3 pb-3 pt-1 border-t border-blue-100">
+                      {rows.map((draft, idx) => (
+                        <div key={draft.rowId} className={`space-y-2 ${idx > 0 ? 'mt-3 pt-3 border-t border-dashed border-blue-100' : 'pt-1'}`}>
+                          <div className="flex items-center gap-2">
+                            <label className="text-[11px] text-gray-500 font-medium w-20">Time spent</label>
+                            <input type="text" placeholder={TIME_SPENT_PLACEHOLDER} title={TIME_SPENT_HINT} value={draft.timeSpent}
+                              onChange={(e) => updateDraft(activityType, draft.rowId, { timeSpent: e.target.value })}
+                              className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                            {rows.length > 1 && (
+                              <button type="button" onClick={() => removeRow(activityType, draft.rowId)} title="Remove this row"
+                                className="text-gray-400 hover:text-red-500 flex-shrink-0"><Trash2 size={14} /></button>
+                            )}
+                          </div>
+                          {activityType === 'Others' && (
+                            <div className="flex items-center gap-2">
+                              <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Reason</label>
+                              <input type="text" placeholder="What did you work on?" value={draft.customReason}
+                                onChange={(e) => updateDraft(activityType, draft.rowId, { customReason: e.target.value })}
+                                className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Notes</label>
+                            <input type="text"
+                              placeholder={activityType === HELPING_ON_TICKETS ? 'Ticket number(s) you helped on — required' : activityType === RETRIES_FAILED_IN_UI ? 'Required' : 'Optional'}
+                              value={draft.description}
+                              onChange={(e) => updateDraft(activityType, draft.rowId, { description: e.target.value })}
+                              className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                          </div>
                         </div>
-                      )}
-                      <div className="flex items-center gap-2">
-                        <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Notes</label>
-                        <input type="text"
-                          placeholder={activityType === HELPING_ON_TICKETS ? 'Ticket number(s) you helped on — required' : activityType === RETRIES_FAILED_IN_UI ? 'Required' : 'Optional'}
-                          value={draft.description}
-                          onChange={(e) => updateDraft(activityType, { description: e.target.value })}
-                          className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                      </div>
+                      ))}
+                      <button type="button" onClick={() => addRow(activityType)}
+                        className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-blue-600 hover:text-blue-800">
+                        <Plus size={13} /> Add
+                      </button>
                     </div>
                   )}
                 </div>
