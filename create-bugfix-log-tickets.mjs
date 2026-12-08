@@ -71,37 +71,37 @@ async function main() {
   }
   console.log(`Will set status: "${doneStatus.name}"\n`);
 
-  const { rows: existing } = await pool.query(`SELECT key FROM issues WHERE "spaceId" = $1`, [space.id]);
-  const maxNum = existing.reduce((max, i) => {
-    const n = parseInt(i.key.split('-').pop() || '0', 10);
-    return n > max ? n : max;
-  }, 0);
-  const prefixCounts = {};
-  for (const i of existing) {
-    const p = i.key.split('-').slice(0, -1).join('-');
-    if (p) prefixCounts[p] = (prefixCounts[p] || 0) + 1;
-  }
-  const dominant = Object.entries(prefixCounts).sort((a, b) => b[1] - a[1])[0];
-  const keyPrefix = dominant ? dominant[0] : space.key;
-
-  let nextNum = maxNum + 1;
   for (const fix of BUG_FIXES) {
-    const issueKey = `${keyPrefix}-${nextNum}`;
     if (!APPLY) {
-      console.log(`[dry-run] would create ${issueKey} "${fix.summary}" createdAt=${fix.at} status="${doneStatus.name}"`);
-      nextNum++;
+      console.log(`[dry-run] would create a new CF-XXXXX ticket "${fix.summary}" createdAt=${fix.at} status="${doneStatus.name}"`);
       continue;
     }
 
     const id = rid();
-    const cfRes = await pool.query(`SELECT nextval('cf_key_seq') AS n`);
-    const cfKey = `CF-${cfRes.rows[0].n}`;
+    // Same convention the app's own ticket creation now uses: the real `key`
+    // column is the same CF-XXXXX value as cf_key, drawn once from the global
+    // cf_key_seq sequence (not a per-space prefix+counter) -- confirmed in
+    // jira-pg-api.ts's POST /issues handler. A sequence value can't collide
+    // under normal operation, but keep the same retry-on-conflict safety net
+    // that handler uses, in case something else grabs the same value first.
+    let issueKey = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const cfRes = await pool.query(`SELECT nextval('cf_key_seq') AS n`);
+      const candidate = `CF-${cfRes.rows[0].n}`;
+      try {
+        await pool.query(
+          `INSERT INTO issues (id, key, cf_key, summary, type, priority, "spaceId", "statusId", "reporterId", "createdAt", "updatedAt", "resolvedAt", labels)
+           VALUES ($1, $2, $2, $3, 'bug', 'medium', $4, $5, $6, $7::timestamptz, $7::timestamptz, $7::timestamptz, '{}')`,
+          [id, candidate, fix.summary, space.id, doneStatus.id, admin.id, fix.at],
+        );
+        issueKey = candidate;
+        break;
+      } catch (e) {
+        if (e.code !== '23505') throw e;
+      }
+    }
+    if (!issueKey) throw new Error(`Could not allocate a key for "${fix.summary}" after 5 attempts`);
 
-    await pool.query(
-      `INSERT INTO issues (id, key, cf_key, summary, type, priority, "spaceId", "statusId", "reporterId", "createdAt", "updatedAt", "resolvedAt", labels)
-       VALUES ($1, $2, $3, $4, 'bug', 'medium', $5, $6, $7, $8::timestamptz, $8::timestamptz, $8::timestamptz, '{}')`,
-      [id, issueKey, cfKey, fix.summary, space.id, doneStatus.id, admin.id, fix.at],
-    );
     await pool.query(
       `INSERT INTO issue_history (id, "issueId", field, "oldValue", "newValue", "authorName", "authorEmail", "createdAt")
        VALUES ($1, $2, 'created', NULL, $3, $4, $5, $6)`,
@@ -112,8 +112,7 @@ async function main() {
        VALUES ($1, $2, $3, 5, 'Fixed and verified', $4::timestamptz, $5, $6, $7, $4::timestamptz)`,
       [rid(), id, space.key, fix.at, admin.id, adminName, admin.email],
     );
-    console.log(`Created ${issueKey} (${cfKey}) "${fix.summary}"`);
-    nextNum++;
+    console.log(`Created ${issueKey} "${fix.summary}"`);
   }
 
   if (APPLY) {
