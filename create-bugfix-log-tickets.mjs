@@ -99,7 +99,7 @@ async function main() {
 
     await pool.query(
       `INSERT INTO issues (id, key, cf_key, summary, type, priority, "spaceId", "statusId", "reporterId", "createdAt", "updatedAt", "resolvedAt", labels)
-       VALUES ($1, $2, $3, $4, 'bug', 'medium', $5, $6, $7, $8, $8, $8, '{}')`,
+       VALUES ($1, $2, $3, $4, 'bug', 'medium', $5, $6, $7, $8::timestamptz, $8::timestamptz, $8::timestamptz, '{}')`,
       [id, issueKey, cfKey, fix.summary, space.id, doneStatus.id, admin.id, fix.at],
     );
     await pool.query(
@@ -109,7 +109,7 @@ async function main() {
     );
     await pool.query(
       `INSERT INTO issue_worklogs (id, "issueId", department, "timeSpentMinutes", description, "workDate", "authorId", "authorName", "authorEmail", "createdAt")
-       VALUES ($1, $2, $3, 5, 'Fixed and verified', $4, $5, $6, $7, $4)`,
+       VALUES ($1, $2, $3, 5, 'Fixed and verified', $4::timestamptz, $5, $6, $7, $4::timestamptz)`,
       [rid(), id, space.key, fix.at, admin.id, adminName, admin.email],
     );
     console.log(`Created ${issueKey} (${cfKey}) "${fix.summary}"`);
