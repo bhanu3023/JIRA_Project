@@ -3584,6 +3584,37 @@ function isSlaSnapshotStale(snapshot: any[], issueResolvedAt: any): boolean {
 // after its stale snapshot was cleared, a per-department report reached it
 // before anyone opened it and froze it from QA's point of view (QA as the
 // resolving department, Migration as a paused leftover).
+// Shared by every per-department SLA attribution site below (MBR tabs,
+// per-queue dashboard tiles, the "Worked on" list, and the Filters/MBR
+// frozen-snapshot filter): a sanity-engine instance (computeSanitySlaInstances)
+// never sets deptName -- it carries its real queue in sanityBadge instead
+// ("Any queue", "QA", "Dev", "Infra", "Migration"). Every call site below
+// used to fall back on "deptName is empty -> belongs to whatever department
+// is currently asking" for non-sanity space-wide policies, which also
+// caught every deptName-null sanity instance by accident, including the
+// QA-specific clock and the ticket-wide "Sanity - Overall" clock.
+// Confirmed for real on CF-35990: Migration (Ganesh K) held the ticket for
+// under 7 minutes total, but a per-department SLA breach count attributed
+// an Overall-clock breach (caused by the ticket sitting idle in QA's queue
+// for ~47 hours) to Migration anyway, purely because Migration happened to
+// be the department that finally closed it.
+// `includeAnyQueue` controls what "Any queue" (Sanity - Overall) does:
+//  - true  -- "does this ticket show as breached under THIS department's
+//             filtered view" -- Overall genuinely applies everywhere, so it
+//             should count under every department's view.
+//  - false -- "did THIS department's own clock breach" (a blame/attribution
+//             count) -- Overall isn't any single department's fault, so it
+//             should never inflate any one department's count.
+function slaInstanceMatchesDept(x: any, deptValue: string, includeAnyQueue: boolean): boolean {
+  const dept = String(deptValue || '').trim().toLowerCase();
+  if (x.sanity) {
+    const badge = String(x.sanityBadge || '').trim().toLowerCase();
+    if (!badge || badge === 'any queue') return includeAnyQueue;
+    return badge === dept;
+  }
+  return !x.deptName || x.deptName.trim().toLowerCase() === dept;
+}
+
 async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotified: boolean, opts: { freeze?: boolean } = {}): Promise<any[]> {
   try {
     const issueDept = ((issue as any).current_department || '').trim().toLowerCase();
@@ -4865,7 +4896,7 @@ function computeSlaBreachedAndOverdue(
     // applies under every department's view, same as hasApplicablePolicy's
     // own !pDept rule a few lines down.
     const relevantSnapshot = deptParam
-      ? i.sla_snapshot.filter((x: any) => !x.deptName || x.deptName.trim().toLowerCase() === deptParam.trim().toLowerCase())
+      ? i.sla_snapshot.filter((x: any) => slaInstanceMatchesDept(x, deptParam, true))
       : i.sla_snapshot;
     // No snapshot entry at all for the queried department -- fall through to
     // the live recompute below instead of guessing from an unrelated dept's
@@ -8051,7 +8082,7 @@ async function _handleJiraPgApi(
           // in the whole array attributed another department's historical
           // breach to this one.
           slaBreached = instances.length
-            ? instances.some((x: any) => (!x.deptName || x.deptName.toLowerCase() === String(r.dept_name || '').toLowerCase()) && x.isBreached)
+            ? instances.some((x: any) => slaInstanceMatchesDept(x, r.dept_name, false) && x.isBreached)
             : (typeof r.jira_sla_breached === 'boolean' && r.jira_sla_breached);
         } else if (typeof r.jira_sla_breached === 'boolean') {
           slaBreached = r.jira_sla_breached;
@@ -8170,7 +8201,7 @@ async function _handleJiraPgApi(
         // array attributed another department's historical breach to this
         // queue's own tile.
         const breached = instances.length
-          ? instances.some((x: any) => (!x.deptName || x.deptName.toLowerCase() === String(dept || '').toLowerCase()) && x.isBreached)
+          ? instances.some((x: any) => slaInstanceMatchesDept(x, dept, false) && x.isBreached)
           : !!row.jira_sla_breached;
         if (breached) slaBreachedCount++;
       }
@@ -16356,12 +16387,12 @@ async function _handleJiraPgApi(
       // visited (deptName-tagged) -- counting ANY breach in the whole
       // array attributed a different department's own historical breach
       // (e.g. Dev's) to r.dept here. Confirmed for real: Migration-side
-      // breaches showing under Dev and vice versa in MBR. Only count an
-      // instance whose deptName is empty (space-wide policy, implicitly
-      // r.dept since that's what was passed as current_department above)
-      // or actually matches r.dept.
+      // breaches showing under Dev and vice versa in MBR. See
+      // slaInstanceMatchesDept's own comment for the sanity-specific half
+      // of this (CF-35990: Migration/Ganesh K blamed for an Overall-clock
+      // breach actually caused by ~47h idle in QA's queue).
       const breached = instances.length
-        ? instances.some((x: any) => (!x.deptName || x.deptName.toLowerCase() === String(r.dept || '').toLowerCase()) && x.isBreached)
+        ? instances.some((x: any) => slaInstanceMatchesDept(x, r.dept, false) && x.isBreached)
         : !!r.jira_sla_breached;
       slaBreachedByIssue[r.id] = breached;
       if (breached) slaBreachedByDept[r.dept] = (slaBreachedByDept[r.dept] || 0) + 1;
