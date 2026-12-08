@@ -13127,7 +13127,14 @@ async function _handleJiraPgApi(
     // responsible for. The department-transfer endpoint already enforces this
     // exact same rule via isUserAuthorizedForDeptQueue; this PATCH handler
     // (which is what every status change actually goes through) never did.
-    if (!isAdmin && (body.statusId !== undefined || body.queueStatusId !== undefined)) {
+    // By explicit request: the ticket's own reporter or assignee can always
+    // change its status too, even when they aren't a member of whichever
+    // department currently owns it -- confirmed for real against a ticket
+    // stuck in a queue (Pre-Sales-Old) its own reporter/assignee had no
+    // membership in, with no other way for them to ever resolve their own
+    // ticket.
+    const isReporterOrAssignee = userId != null && (issue.reporterId === userId || issue.assigneeId === userId);
+    if (!isAdmin && !isReporterOrAssignee && (body.statusId !== undefined || body.queueStatusId !== undefined)) {
       try {
         const deptRow = await pool.query(`SELECT current_department FROM issues WHERE id=$1 LIMIT 1`, [issue.id]);
         const currentDept: string | null = deptRow.rows[0]?.current_department || null;

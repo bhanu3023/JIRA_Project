@@ -446,6 +446,13 @@ function SpaceDetailContent() {
   const [filterCategory, setFilterCategory] = useState<string>('type');
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
   const [filterCatSearch, setFilterCatSearch] = useState<string>('');
+  // Custom Created/Updated date-range inputs -- the preset-only panel (Today/
+  // Last 7/30/90 days) had no way to pick an arbitrary range, unlike the
+  // Filters page's own date filters. Reuses the exact same backend format
+  // those already send (createdRange=between:FROM:TO, parsed by
+  // parseDateRange in jira-pg-api.ts), so no backend change is needed.
+  const [customDateFrom, setCustomDateFrom] = useState('');
+  const [customDateTo, setCustomDateTo] = useState('');
   const colsStorageKey    = `visibleCols_${spaceKey}`;
 
   const [addFilterDropPos, setAddFilterDropPos] = useState<{ top: number; left: number } | null>(null);
@@ -2650,8 +2657,9 @@ function SpaceDetailContent() {
 
             if (cat === 'created') {
               const dateOpts: [string, string][] = [['today','Today'],['7d','Last 7 days'],['30d','Last 30 days'],['90d','Last 90 days']];
+              const isCustomActive = filters.created?.startsWith('between:');
               return (
-                <div className="overflow-y-auto max-h-[340px]">
+                <div className="overflow-y-auto max-h-[420px]">
                   {dateOpts.map(([val, lbl]) => (
                     <button key={val} onClick={() => { setFilter('created', val); setOpenFilter(null); }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-[12.5px] hover:bg-blue-50 transition-colors ${filters.created === val ? 'text-blue-600 font-semibold bg-blue-50' : 'text-gray-700'}`}>
@@ -2660,6 +2668,29 @@ function SpaceDetailContent() {
                       {filters.created === val && <Check size={12} className="ml-auto text-blue-600" />}
                     </button>
                   ))}
+                  {/* Custom range -- reuses the exact "between:FROM:TO" format
+                      the Filters page's own date pickers already send
+                      (createdRange=between:..., see parseDateRange in
+                      jira-pg-api.ts), so this needs no backend change. */}
+                  <div className="border-t border-gray-100 px-3 py-2.5">
+                    <p className={`text-[11px] font-semibold uppercase tracking-wide mb-2 ${isCustomActive ? 'text-blue-600' : 'text-gray-400'}`}>
+                      Custom range {isCustomActive && <Check size={11} className="inline ml-1" />}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <input type="date" value={customDateFrom} onChange={e => setCustomDateFrom(e.target.value)}
+                        className="flex-1 min-w-0 rounded border border-gray-300 px-1.5 py-1 text-[11.5px]" />
+                      <span className="text-gray-400 text-[11px]">to</span>
+                      <input type="date" value={customDateTo} onChange={e => setCustomDateTo(e.target.value)}
+                        className="flex-1 min-w-0 rounded border border-gray-300 px-1.5 py-1 text-[11.5px]" />
+                    </div>
+                    <button
+                      disabled={!customDateFrom || !customDateTo}
+                      onClick={() => { setFilter('created', `between:${customDateFrom}:${customDateTo}`); setOpenFilter(null); }}
+                      className="mt-2 w-full rounded-md bg-blue-600 py-1.5 text-[12px] font-medium text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      Apply range
+                    </button>
+                  </div>
                 </div>
               );
             }
@@ -2685,8 +2716,12 @@ function SpaceDetailContent() {
                 : [['overdue','Overdue'],['this_week','This week'],['this_month','This month'],['no_due','No due date']];
               const options = isDate ? [] : (fieldOptions[cat] || []);
               if (isDate) {
+                // "Updated" (unlike dueDate's overdue/this-week/etc. buckets,
+                // which don't fit a custom range) gets the same custom-range
+                // option Created does, same "between:FROM:TO" backend format.
+                const isCustomActiveForCat = def.id === 'updated' && filters[cat]?.startsWith('between:');
                 return (
-                  <div className="overflow-y-auto max-h-[340px]">
+                  <div className="overflow-y-auto max-h-[420px]">
                     {dateOptions.map(([val, lbl]) => (
                       <button key={val} onClick={() => { setFilter(cat, val); ensureColumnAfterStatus(def.id); setOpenFilter(null); }}
                         className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-[12.5px] hover:bg-blue-50 transition-colors ${selectedVals.includes(val) ? 'text-blue-600 font-semibold bg-blue-50' : 'text-gray-700'}`}>
@@ -2695,6 +2730,27 @@ function SpaceDetailContent() {
                         {selectedVals.includes(val) && <Check size={12} className="ml-auto text-blue-600" />}
                       </button>
                     ))}
+                    {def.id === 'updated' && (
+                      <div className="border-t border-gray-100 px-3 py-2.5">
+                        <p className={`text-[11px] font-semibold uppercase tracking-wide mb-2 ${isCustomActiveForCat ? 'text-blue-600' : 'text-gray-400'}`}>
+                          Custom range {isCustomActiveForCat && <Check size={11} className="inline ml-1" />}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <input type="date" value={customDateFrom} onChange={e => setCustomDateFrom(e.target.value)}
+                            className="flex-1 min-w-0 rounded border border-gray-300 px-1.5 py-1 text-[11.5px]" />
+                          <span className="text-gray-400 text-[11px]">to</span>
+                          <input type="date" value={customDateTo} onChange={e => setCustomDateTo(e.target.value)}
+                            className="flex-1 min-w-0 rounded border border-gray-300 px-1.5 py-1 text-[11.5px]" />
+                        </div>
+                        <button
+                          disabled={!customDateFrom || !customDateTo}
+                          onClick={() => { setFilter(cat, `between:${customDateFrom}:${customDateTo}`); ensureColumnAfterStatus(def.id); setOpenFilter(null); }}
+                          className="mt-2 w-full rounded-md bg-blue-600 py-1.5 text-[12px] font-medium text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        >
+                          Apply range
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               }
@@ -2760,6 +2816,12 @@ function SpaceDetailContent() {
               return mb ? `${mb.firstName} ${mb.lastName}` : val;
             }
             if (key === 'label') return joinMulti(val.split(','), v => v);
+            // A custom range stores as "between:FROM:TO" -- show it as an
+            // actual date range instead of that raw string.
+            if (val.startsWith('between:')) {
+              const [, f, t] = val.split(':');
+              return `${f} – ${t}`;
+            }
             if (key === 'created') return ({ today: 'Today', '7d': 'Last 7d', '30d': 'Last 30d', '90d': 'Last 90d' } as Record<string,string>)[val] || val;
             const def = ADDABLE_FILTER_DEFS.find(d => d.id === key);
             return def ? `${def.label}: ${val}` : val;
