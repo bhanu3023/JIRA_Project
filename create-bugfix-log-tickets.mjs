@@ -91,8 +91,8 @@ async function main() {
       try {
         await pool.query(
           `INSERT INTO issues (id, key, cf_key, summary, type, priority, "spaceId", "statusId", "reporterId", "createdAt", "updatedAt", "resolvedAt", labels)
-           VALUES ($1, $2, $2, $3, 'bug', 'medium', $4, $5, $6, $7::timestamptz, $7::timestamptz, $7::timestamptz, '{}')`,
-          [id, candidate, fix.summary, space.id, doneStatus.id, admin.id, fix.at],
+           VALUES ($1, $2, $3, $4, 'bug', 'medium', $5, $6, $7, $8::timestamptz, $8::timestamptz, $8::timestamptz, '{}')`,
+          [id, candidate, candidate, fix.summary, space.id, doneStatus.id, admin.id, fix.at],
         );
         issueKey = candidate;
         break;
