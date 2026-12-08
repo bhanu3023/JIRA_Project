@@ -1803,6 +1803,76 @@ async function runDailyConsistencyCheck(): Promise<{ mbrFiltersIssues: string[];
 // can be checked before anyone else receives it.
 const WORKLOG_DIGEST_DEFAULT_RECIPIENTS = ['bharath.tummaganti@cloudfuze.com'];
 const WORKLOG_DIGEST_RECIPIENTS_KEY = 'worklog_digest_recipients';
+
+// The teams and people shown in the digest, in this order. Edit this list
+// when someone joins, leaves or moves team. Emails are the same accounts
+// the MBR report's ENT/SMB roster uses.
+type DigestMember = { name: string; email: string };
+const WORKLOG_DIGEST_TEAMS: Array<{ name: string; groups: Array<{ role: string; members: DigestMember[] }> }> = [
+  {
+    name: 'ENT',
+    groups: [
+      { role: 'Migration manager', members: [
+        { name: 'Abhishek Sakala', email: 'abhishek.sakala@cloudfuze.com' },
+        { name: 'Lakshmi Prasanna', email: 'lakshmi.prasanna@cloudfuze.com' },
+        { name: 'Pranavi', email: 'pranavi@cloudfuze.com' },
+      ] },
+      { role: 'Migration engineer', members: [
+        { name: 'Arun', email: 'arun@cloudfuze.com' },
+        { name: 'Manoj', email: 'manoj.bathula@cloudfuze.com' },
+        { name: 'Chandra Mouli', email: 'chandra.mouli@cloudfuze.com' },
+        { name: 'Swaroop', email: 'swaroop@cloudfuze.com' },
+        { name: 'Tanmai', email: 'tanmai.arangi@cloudfuze.com' },
+        { name: 'Chaitanya Gupta', email: 'chaitanya.gupta@cloudfuze.com' },
+        { name: 'Lakshma Reddy', email: 'lakshmareddy@cloudfuze.com' },
+        { name: 'Davidraj', email: 'davidraj.dumpala@cloudfuze.com' },
+        { name: 'Ganesh Kondameedi', email: 'ganesh.kondameedi@cloudfuze.com' },
+      ] },
+      { role: 'Developer', members: [
+        { name: 'Shiva Amuda', email: 'shiva.amuda@cloudfuze.com' },
+        { name: 'Rehan Khan', email: 'rehan.khan@cloudfuze.com' },
+        { name: 'Hemadasu', email: 'hemadasu.kantam@cloudfuze.com' },
+        { name: 'Srinu', email: 'srinu.gudimitla@cloudfuze.com' },
+        { name: 'Pragati', email: 'pragati.pandey@cloudfuze.com' },
+        { name: 'Akib', email: 'akib.mohd@cloudfuze.com' },
+      ] },
+    ],
+  },
+  {
+    name: 'SMB',
+    groups: [
+      { role: 'Migration manager', members: [
+        { name: 'Ajay Singh', email: 'ajay.singh@cloudfuze.com' },
+        { name: 'Meghana Chowdada', email: 'meghana.chowdada@cloudfuze.com' },
+        { name: 'Neelima Krotta', email: 'neelima.krotta@cloudfuze.com' },
+        { name: 'Harika', email: 'harika.velidi@cloudfuze.com' },
+        { name: 'Sriram Ramakrishnan', email: 'sriram.ramakrishnan@cloudfuze.com' },
+      ] },
+      { role: 'Migration engineer', members: [
+        { name: 'Amulya', email: 'amulya.anapuram@cloudfuze.com' },
+        { name: 'Ranadeep', email: 'ranadeep.muddam@cloudfuze.com' },
+        { name: 'Habeebunnisa', email: 'habeebunnisa.begum@cloudfuze.com' },
+        { name: 'Vijendar', email: 'vijendar.burgula@cloudfuze.com' },
+        { name: 'Nithish', email: 'nithish.bunne@cloudfuze.com' },
+        { name: 'Ravi Hemanth', email: 'ravi.hemanth@cloudfuze.com' },
+        { name: 'Meena Triveni', email: 'meena.lakshmi@cloudfuze.com' },
+        { name: 'Ambika', email: 'ambika.patil@cloudfuze.com' },
+        { name: 'Dathu', email: 'dathu.kaluvala@cloudfuze.com' },
+        { name: 'Sanjana', email: 'sanjana.nerella@cloudfuze.com' },
+        { name: 'Vineetha', email: 'vineetha.yenti@cloudfuze.com' },
+      ] },
+      { role: 'Developer', members: [
+        { name: 'Abhinandhan', email: 'abhinandan.kumar@cloudfuze.com' },
+        { name: 'Ravi Srivastav', email: 'ravi.srivastava@cloudfuze.com' },
+        { name: 'Akhila', email: 'akhila.aenkoju@cloudfuze.com' },
+        { name: 'Jaswanth', email: 'jaswanth.adari@cloudfuze.com' },
+        { name: 'Naved', email: 'naved.osama@cloudfuze.com' },
+        { name: 'Vamsi Malla', email: 'vamsi.malla@cloudfuze.com' },
+        { name: 'Lakshmi Adabala', email: 'lakshmi.adabala@cloudfuze.com' },
+      ] },
+    ],
+  },
+];
 const WORKLOG_DIGEST_LAST_SENT_KEY = 'worklog_digest_last_sent_date';
 // Send time, IST. Checked every 15 minutes from instrumentation.ts, so the
 // mail lands between 09:00 and 09:15.
@@ -1830,7 +1900,7 @@ async function getWorklogDigestRecipients(): Promise<string[]> {
  *  yesterday). opts.scheduled: only send if it's past the send hour and
  *  not already sent today -- claimed atomically, so a restart or a second
  *  server instance never sends it twice. */
-async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[] } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number }> {
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[] } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[] }> {
   const now = new Date();
   const todayIst = istDateString(now);
   const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
@@ -1872,57 +1942,107 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     ).catch(() => ({ rows: [] as any[] })),
   ]);
 
-  type Line = { what: string; detail: string; queue: string; minutes: number };
-  const people = new Map<string, { name: string; email: string; lines: Line[]; total: number }>();
-  const add = (r: any, line: Line) => {
-    const k = r.authorId || r.authorEmail || r.authorName || 'unknown';
-    if (!people.has(k)) people.set(k, { name: r.authorName || r.authorEmail || 'Unknown', email: r.authorEmail || '', lines: [], total: 0 });
-    const p = people.get(k)!;
-    p.lines.push(line);
-    p.total += line.minutes;
+  // Match each worklog to a roster member: by the author's user account
+  // email first, then the email stored on the entry, then by name (for a
+  // roster email that has no user account).
+  const rosterEmails = WORKLOG_DIGEST_TEAMS.flatMap((t) => t.groups.flatMap((g) => g.members.map((m) => m.email)));
+  const userRows = await pool.query(
+    `SELECT id, LOWER(email) AS email, "firstName", "lastName" FROM users WHERE LOWER(email) = ANY($1)`,
+    [rosterEmails]
+  );
+  const emailById = new Map<string, string>(userRows.rows.map((u: any) => [u.id, u.email]));
+  const knownEmails = new Set<string>(userRows.rows.map((u: any) => u.email));
+  // Roster addresses with no user account -- shown in the API result so a
+  // wrong or outdated address is easy to spot.
+  const noUserAccount = rosterEmails.filter((e) => !knownEmails.has(e));
+  const nameTokens = (s: string) => String(s || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const byEmail = new Map<string, { ticketMin: number; activityMin: number; entries: number }>();
+  const tally = (r: any, kind: 'ticketMin' | 'activityMin') => {
+    let email = (r.authorId && emailById.get(r.authorId)) || String(r.authorEmail || '').toLowerCase();
+    if (!rosterEmails.includes(email)) {
+      // Name fallback, only for roster members without a user account.
+      const tokens = nameTokens(r.authorName);
+      const m = WORKLOG_DIGEST_TEAMS.flatMap((t) => t.groups.flatMap((g) => g.members))
+        .find((mm) => !knownEmails.has(mm.email) && nameTokens(mm.name).every((t) => tokens.includes(t)));
+      if (!m) return;
+      email = m.email;
+    }
+    const cur = byEmail.get(email) || { ticketMin: 0, activityMin: 0, entries: 0 };
+    cur[kind] += Number(r.timeSpentMinutes) || 0;
+    cur.entries += 1;
+    byEmail.set(email, cur);
   };
-  for (const r of ticketRows.rows) {
-    add(r, { what: `${r.issueKey} — ${r.issueSummary || ''}`, detail: r.description || '', queue: r.department || '', minutes: Number(r.timeSpentMinutes) || 0 });
-  }
-  for (const r of activityRows.rows) {
-    const what = r.activityType === 'Others' && r.customReason ? `Others: ${r.customReason}` : r.activityType;
-    add(r, { what, detail: r.description || '', queue: r.queue || '', minutes: Number(r.timeSpentMinutes) || 0 });
-  }
-  const list = Array.from(people.values()).sort((a, b) => a.name.localeCompare(b.name));
-  const entries = ticketRows.rows.length + activityRows.rows.length;
-  const totalMinutes = list.reduce((s, p) => s + p.total, 0);
+  for (const r of ticketRows.rows) tally(r, 'ticketMin');
+  for (const r of activityRows.rows) tally(r, 'activityMin');
 
   const dayLabel = new Date(`${date}T12:00:00+05:30`).toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || '';
-  const td = 'padding:6px 8px;border-bottom:1px solid #EBECF0;font-size:13px;vertical-align:top';
-  const th = 'padding:6px 8px;border-bottom:2px solid #DFE1E6;font-size:12px;text-align:left;color:#5E6C84';
-  const summaryRows = list.map((p) => `<tr><td style="${td}">${escHtml(p.name)}</td><td style="${td};text-align:right">${p.lines.length}</td><td style="${td};text-align:right;font-weight:600">${fmtMinutes(p.total)}</td></tr>`).join('');
-  const detailBlocks = list.map((p) => `
-    <h3 style="margin:24px 0 6px;font-size:15px">${escHtml(p.name)} <span style="color:#5E6C84;font-weight:normal">· ${fmtMinutes(p.total)}</span></h3>
-    <table style="border-collapse:collapse;width:100%">
-      <tr><th style="${th}">Ticket / Activity</th><th style="${th}">Queue</th><th style="${th}">Description</th><th style="${th};text-align:right">Time</th></tr>
-      ${p.lines.map((l) => {
-        const keyMatch = l.what.match(/^([A-Z][A-Z0-9]+-\d+) — /);
-        const what = keyMatch && appUrl
-          ? `<a href="${escHtml(`${appUrl}/issues/${keyMatch[1]}`)}" style="color:#0052CC;text-decoration:none">${escHtml(keyMatch[1])}</a> — ${escHtml(l.what.slice(keyMatch[0].length))}`
-          : escHtml(l.what);
-        return `<tr><td style="${td}">${what}</td><td style="${td}">${escHtml(l.queue)}</td><td style="${td};color:#42526E">${escHtml(l.detail)}</td><td style="${td};text-align:right;white-space:nowrap">${fmtMinutes(l.minutes)}</td></tr>`;
-      }).join('')}
-    </table>`).join('');
-  const html = `<div style="font-family:Arial,sans-serif;max-width:900px;color:#172B4D">
+  const td = 'padding:6px 10px;border:1px solid #DFE1E6;font-size:13px';
+  const th = 'padding:7px 10px;border:1px solid #DFE1E6;font-size:12px;text-align:left;background:#F4F5F7;color:#42526E';
+  const num = 'text-align:right;white-space:nowrap';
+  const timeCell = (m: number) => (m ? fmtMinutes(m) : '—');
+  let entries = 0, totalMinutes = 0;
+  const textLines: string[] = [`Worklog summary — ${dayLabel}`, ''];
+  const teamTables = WORKLOG_DIGEST_TEAMS.map((team) => {
+    let teamTicket = 0, teamActivity = 0, teamLogged = 0, teamCount = 0;
+    textLines.push(`${team.name} team`);
+    const body = team.groups.map((g) => {
+      const rows = g.members.map((m) => {
+        const t = byEmail.get(m.email) || { ticketMin: 0, activityMin: 0, entries: 0 };
+        const total = t.ticketMin + t.activityMin;
+        teamTicket += t.ticketMin; teamActivity += t.activityMin; teamCount++;
+        if (total) teamLogged++;
+        entries += t.entries;
+        textLines.push(`  ${m.name} (${g.role}): ${total ? fmtMinutes(total) : 'not logged'}`);
+        const missing = !total ? ';background:#FFF4F4;color:#AE2A19' : '';
+        return `<tr>
+          <td style="${td}${missing}">${escHtml(m.name)}</td>
+          <td style="${td}${missing}">${escHtml(g.role)}</td>
+          <td style="${td};${num}${missing}">${timeCell(t.ticketMin)}</td>
+          <td style="${td};${num}${missing}">${timeCell(t.activityMin)}</td>
+          <td style="${td};${num};font-weight:600${missing}">${total ? fmtMinutes(total) : 'Not logged'}</td>
+        </tr>`;
+      }).join('');
+      return `<tr><td colspan="5" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(g.role)}</td></tr>${rows}`;
+    }).join('');
+    const teamTotal = teamTicket + teamActivity;
+    totalMinutes += teamTotal;
+    textLines.push(`  Total: ${fmtMinutes(teamTotal)} (${teamLogged}/${teamCount} logged)`, '');
+    return `
+    <h3 style="margin:24px 0 8px;font-size:16px">${escHtml(team.name)} team <span style="color:#5E6C84;font-weight:normal;font-size:13px">· ${teamLogged} of ${teamCount} logged · ${fmtMinutes(teamTotal)}</span></h3>
+    <table style="border-collapse:collapse;width:100%;max-width:760px">
+      <tr><th style="${th}">Name</th><th style="${th}">Role</th><th style="${th};${num}">Ticket worklogs</th><th style="${th};${num}">Other activities</th><th style="${th};${num}">Total</th></tr>
+      ${body}
+      <tr><td colspan="2" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} total</td>
+        <td style="${td};${num};font-weight:700;background:#F4F5F7">${timeCell(teamTicket)}</td>
+        <td style="${td};${num};font-weight:700;background:#F4F5F7">${timeCell(teamActivity)}</td>
+        <td style="${td};${num};font-weight:700;background:#F4F5F7">${fmtMinutes(teamTotal)}</td></tr>
+    </table>`;
+  }).join('');
+  const html = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
     <h2 style="margin:0 0 4px">Worklog summary — ${escHtml(dayLabel)}</h2>
-    <p style="color:#5E6C84;font-size:13px;margin:0 0 16px">${list.length} ${list.length === 1 ? 'person' : 'people'} · ${entries} ${entries === 1 ? 'entry' : 'entries'} · ${fmtMinutes(totalMinutes)} logged in total</p>
-    ${list.length ? `<table style="border-collapse:collapse;min-width:360px">
-      <tr><th style="${th}">Person</th><th style="${th};text-align:right">Entries</th><th style="${th};text-align:right">Time</th></tr>
-      ${summaryRows}
-    </table>${detailBlocks}` : '<p style="font-size:13px">No work was logged on this day.</p>'}
+    <p style="color:#5E6C84;font-size:13px;margin:0">Time logged by the ENT and SMB teams. "Other activities" are entries from the Worklog page's Ticket Worklog tab.</p>
+    ${teamTables}
   </div>`;
-  const text = [`Worklog summary — ${dayLabel}`, `${list.length} people, ${entries} entries, ${fmtMinutes(totalMinutes)} total`, '',
-    ...list.flatMap((p) => [`${p.name} — ${fmtMinutes(p.total)}`, ...p.lines.map((l) => `  ${fmtMinutes(l.minutes)}  ${l.what}${l.detail ? ` — ${l.detail}` : ''}`), ''])].join('\n');
+  const text = textLines.join('\n');
 
-  await sendNotification(recipients, `Worklog summary — ${dayLabel}`, html, text);
+  const sent = await sendNotification(recipients, `Worklog summary — ${dayLabel}`, html, text).catch((e: any) => {
+    console.error('[WorklogDigest] send threw:', e?.message || e);
+    return false;
+  });
+  if (!sent) {
+    // Release today's claim so the next 15-minute tick tries again,
+    // instead of the day being silently skipped.
+    if (opts.scheduled) {
+      await pool.query(`DELETE FROM app_settings WHERE key = $1 AND value = $2`, [WORKLOG_DIGEST_LAST_SENT_KEY, todayIst]).catch(() => {});
+    }
+    const reason = process.env.NODE_ENV !== 'production'
+      ? 'not production -- emails are only logged, not sent'
+      : 'every send method failed -- see notification_log and the [Notification] server log lines';
+    console.error(`[WorklogDigest] ${date} — NOT sent to ${recipients.join(', ')}: ${reason}`);
+    return { sent: false, reason, date, recipients, entries, totalMinutes, noUserAccount };
+  }
   console.log(`[WorklogDigest] ${date} — ${entries} entries, ${fmtMinutes(totalMinutes)}, sent to ${recipients.join(', ')}`);
-  return { sent: true, date, recipients, entries, totalMinutes };
+  return { sent: true, date, recipients, entries, totalMinutes, noUserAccount };
 }
 
 function stripRichTextToPlain(html: string): string {
@@ -15466,6 +15586,10 @@ async function _handleJiraPgApi(
         return json({ error: 'Migration team members log their work under the Migration queue, not Dev.' }, 403);
       }
       entryQueue = String(match.name);
+    }
+    // Notes are required on every entry (the Log work form enforces this too).
+    if (entries.some((e: any) => !String(e?.description ?? '').trim())) {
+      return json({ error: 'Notes are required for every entry.' }, 400);
     }
     const inserted: any[] = [];
     for (const e of entries) {

@@ -47,7 +47,6 @@ const DEV_ACTIVITY_TYPES = [
 ] as const;
 
 const HELPING_ON_TICKETS = 'Helping Team Members on tickets (Add Ticket Number Which Ticket You helped)';
-const RETRIES_FAILED_IN_UI = 'Worked on retries failed in the UI';
 // No longer offered on Create, but entries logged under them still exist,
 // so keep them in the Activity filter. ("Monitor migrations and retry..."
 // is the former name of "Monitor migrations".)
@@ -336,7 +335,8 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
       if (total <= 0) { setError(`Enter time spent for every "${d.activityType}" row, e.g. 30 (minutes) or 1h 30m.`); return; }
       if (d.activityType === 'Others' && !d.customReason.trim()) { setError('Enter a reason for every "Others" row.'); return; }
       if (d.activityType === HELPING_ON_TICKETS && !d.description.trim()) { setError('Enter the ticket number(s) you helped on in Notes.'); return; }
-      if (d.activityType === RETRIES_FAILED_IN_UI && !d.description.trim()) { setError(`Enter Notes for every "${RETRIES_FAILED_IN_UI}" row.`); return; }
+      // Notes are required on every row, for every activity.
+      if (!d.description.trim()) { setError(`Enter Notes for every "${d.activityType === 'Others' && d.customReason.trim() ? `Others: ${d.customReason.trim()}` : d.activityType}" row.`); return; }
       entries.push({
         activityType: d.activityType,
         customReason: d.activityType === 'Others' ? d.customReason.trim() : undefined,
@@ -426,9 +426,9 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
                             </div>
                           )}
                           <div className="flex items-center gap-2">
-                            <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Notes</label>
+                            <label className="text-[11px] text-gray-500 font-medium w-20 flex-shrink-0">Notes <span className="text-red-500">*</span></label>
                             <input type="text"
-                              placeholder={activityType === HELPING_ON_TICKETS ? 'Ticket number(s) you helped on — required' : activityType === RETRIES_FAILED_IN_UI ? 'Required' : 'Optional'}
+                              placeholder={activityType === HELPING_ON_TICKETS ? 'Ticket number(s) you helped on — required' : 'What did you do? — required'}
                               value={draft.description}
                               onChange={(e) => updateDraft(activityType, draft.rowId, { description: e.target.value })}
                               className="flex-1 border border-gray-300 rounded px-2 py-1 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-blue-500" />

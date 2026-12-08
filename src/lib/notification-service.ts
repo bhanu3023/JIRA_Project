@@ -493,9 +493,9 @@ async function logNotificationOutcome(success: boolean, subject: string, to: str
 // SMTP account (Microsoft 365 rejects legacy basic-auth SMTP for many
 // tenants) silently dropped the notification instead of falling back —
 // assignees and reporters got nothing, with no visible error.
-export async function sendNotification(to: string[], subject: string, html: string, text: string, inReplyTo?: string, fromEmail?: string, attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }>) {
+export async function sendNotification(to: string[], subject: string, html: string, text: string, inReplyTo?: string, fromEmail?: string, attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }>): Promise<boolean> {
   const uniqueTo = Array.from(new Set(to.filter(Boolean)));
-  if (!uniqueTo.length) return;
+  if (!uniqueTo.length) return false;
 
   // Local/dev environments reuse the SAME production SMTP and OAuth mailbox
   // credentials with no separate test account — there is nothing else
@@ -506,12 +506,12 @@ export async function sendNotification(to: string[], subject: string, html: stri
   // other environment logs what would have been sent instead of sending it.
   if (process.env.NODE_ENV !== 'production') {
     console.log(`[Notification] DEV MODE — would send "${subject}" to ${uniqueTo.join(', ')} (not actually sent)`);
-    return;
+    return false;
   }
 
   if (fromEmail) {
     const sentViaTicketInbox = await sendViaGraph({ from: fromEmail, to: uniqueTo, subject, html, text, inReplyTo, attachments });
-    if (sentViaTicketInbox) { logNotificationOutcome(true, subject, uniqueTo, `graph:${fromEmail}`); return; }
+    if (sentViaTicketInbox) { logNotificationOutcome(true, subject, uniqueTo, `graph:${fromEmail}`); return true; }
   }
 
   // A configured shared sender (DEFAULT_NOTIFICATION_SENDER, e.g.
@@ -526,7 +526,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
   const defaultSender = (process.env.DEFAULT_NOTIFICATION_SENDER || '').toLowerCase().trim();
   if (defaultSender && await sendViaGraph({ from: defaultSender, to: uniqueTo, subject, html, text, inReplyTo, attachments })) {
     logNotificationOutcome(true, subject, uniqueTo, `graph:${defaultSender}`);
-    return;
+    return true;
   }
 
   // Circuit breaker: a rejected SMTP login (bad password, or — as confirmed
@@ -558,7 +558,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
       console.log(`[Notification] Sent "${subject}" to ${uniqueTo.join(', ')} via SMTP (${FROM_EMAIL})`);
       smtpBrokenUntil = 0;
       logNotificationOutcome(true, subject, uniqueTo, `smtp:${FROM_EMAIL}`);
-      return;
+      return true;
     } catch (err: any) {
       console.error(`[Notification] SMTP send failed for "${subject}", trying OAuth fallback:`, err.message);
       smtpBrokenUntil = Date.now() + SMTP_RETRY_COOLDOWN_MS;
@@ -570,7 +570,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
   if (!candidates.length) {
     console.warn(`[Notification] Skipping "${subject}" — no working SMTP and no OAuth account connected`);
     logNotificationOutcome(false, subject, uniqueTo, 'none', 'No working SMTP and no OAuth account connected');
-    return;
+    return false;
   }
   // Try the shared-mailbox-looking account(s) first, then fall through to
   // any other connected account -- capped rather than trying all 100+, since
@@ -581,11 +581,12 @@ export async function sendNotification(to: string[], subject: string, html: stri
   for (const candidate of candidates.slice(0, 10)) {
     if (await sendViaGraph({ from: candidate, to: uniqueTo, subject, html, text, inReplyTo, attachments })) {
       logNotificationOutcome(true, subject, uniqueTo, `graph:${candidate}`);
-      return;
+      return true;
     }
   }
   console.error(`[Notification] All send methods failed for "${subject}" to ${uniqueTo.join(', ')}`);
   logNotificationOutcome(false, subject, uniqueTo, 'all-failed', 'All send methods failed (ticket inbox, default sender, SMTP, and every OAuth candidate)');
+  return false;
 }
 
 function issueUrl(issueKey: string) {
