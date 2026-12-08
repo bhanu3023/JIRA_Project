@@ -775,7 +775,17 @@ export async function POST(req: NextRequest) {
   }
 
   // ── 4b. NEW TICKET: create in PostgreSQL ──────────────────────────────────
-  // Guard: if this exact messageId was already processed (even if ticket was later deleted), skip
+  // Guard: atomically claim this exact messageId before creating anything.
+  // The old guard here only ever did a plain SELECT against processed_emails
+  // and deferred the one atomic INSERT...ON CONFLICT until after the ticket
+  // was already created (see below) -- leaving a multi-second check-then-act
+  // race window in which two near-simultaneous deliveries of the SAME email
+  // both pass the SELECT and each create their own ticket. Confirmed for
+  // real: 80 duplicate-ticket pairs out of 314 Pre-Sales-Team email threads
+  // over 60 days, each pair created 1-30+ seconds apart. Claiming the row
+  // here, atomically, closes that window -- only the request that actually
+  // inserts the row proceeds to create a ticket.
+  let claimedMid: string | null = null;
   if (messageId) {
     const mid = messageId.trim();
     // Check in-memory processedIds first (fastest)
@@ -784,18 +794,30 @@ export async function POST(req: NextRequest) {
       console.log(`[EmailWebhook] Already processed messageId ${mid}, skipping`);
       return NextResponse.json({ ok: true, action: 'duplicate' });
     }
-    // Also check persistent processed_emails table
     try {
       const { pgPool: pool } = await import('@/lib/pg-pool');
-      const dup = await pool.query(`SELECT message_id FROM processed_emails WHERE message_id = $1 LIMIT 1`, [mid]);
-      if (dup.rows[0]) {
+      const claim = await pool.query(
+        `INSERT INTO processed_emails (message_id) VALUES ($1) ON CONFLICT (message_id) DO NOTHING RETURNING message_id`,
+        [mid]
+      );
+      if (!claim.rows[0]) {
         processedIds.add(mid);
         (globalThis as any).__processedMsgIds = processedIds;
         console.log(`[EmailWebhook] Duplicate messageId ${mid} found in processed_emails table, skipping`);
         return NextResponse.json({ ok: true, action: 'duplicate' });
       }
-    } catch { /* non-critical */ }
+      // We claimed it -- we're the only request creating a ticket for this
+      // message. If ticket creation fails below, the catch block undoes this
+      // claim so a legitimate retry of a genuinely failed send isn't silently
+      // blocked forever.
+      claimedMid = mid;
+      processedIds.add(mid);
+      (globalThis as any).__processedMsgIds = processedIds;
+    } catch { /* non-critical -- DB unreachable; fall through and create, same fail-open behavior as before */ }
   }
+
+  let issueKey = '';
+  try {
 
   // space.statuses[0] used to be grabbed directly -- an arbitrary
   // first-in-whatever-order-Postgres-returns pick (every row's own "order"
@@ -875,7 +897,7 @@ export async function POST(req: NextRequest) {
     if (dominant) keyPrefix = dominant[0];
   }
 
-  const issueKey = `${keyPrefix}-${maxNum + 1}`;
+  issueKey = `${keyPrefix}-${maxNum + 1}`;
 
   // Clean body — sanitize HTML, strip Outlook reading-pane junk, Jira notification
   // leakage, and forwarded/quoted content so only the sender's own words are stored.
@@ -1015,6 +1037,20 @@ export async function POST(req: NextRequest) {
 
   // Update space issue count
   await db.space.update({ where: { id: space.id }, data: { issueCount: { increment: 1 } } });
+
+  } catch (err) {
+    // Ticket creation failed after we'd already claimed this messageId above --
+    // undo the claim so the sender's legitimate retry isn't silently dropped
+    // forever (it would otherwise look like "already processed" next time).
+    if (claimedMid) {
+      try {
+        const { pgPool: pool } = await import('@/lib/pg-pool');
+        await pool.query(`DELETE FROM processed_emails WHERE message_id = $1`, [claimedMid]);
+        (globalThis as any).__processedMsgIds?.delete(claimedMid);
+      } catch { /* non-critical */ }
+    }
+    throw err;
+  }
 
   console.log(`[EmailWebhook] Created ${issueKey} in space ${sk} from ${fromEmail} (msgId: ${messageId || 'none'})`);
 
