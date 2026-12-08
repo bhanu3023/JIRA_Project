@@ -236,6 +236,25 @@ function extractTicketKey(text: string): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * Normalize a subject line for loose thread matching: strips any number of
+ * leading Re:/Fw:/Fwd: prefixes (in any order/casing) and a trailing
+ * bracketed suffix, then lowercases. Used as a fallback when a reply/forward
+ * doesn't carry a matching In-Reply-To/References header and doesn't match
+ * the strict "^Re: <exact summary>" check -- confirmed for real: many
+ * delayed replies (hours to days later) arrived as "Fw:" only, with no
+ * prefix at all, or with the threading headers dropped by a mail client,
+ * and fell through every other match layer into creating a brand new ticket
+ * instead of being added as a comment on the original.
+ */
+function normalizeSubject(s: string): string {
+  return String(s || '')
+    .replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '')
+    .replace(/\s*\[[^\]]*\]\s*$/, '')
+    .trim()
+    .toLowerCase();
+}
+
 /** Determine spaceKey from the "to" email address */
 function spaceKeyFromEmail(toEmail: string): string {
   // First check mock emailAddresses store
@@ -590,6 +609,41 @@ export async function POST(req: NextRequest) {
         if (res.rows[0]) {
           existingTicketKey = res.rows[0].key;
           console.log(`[EmailWebhook] Subject match: "${baseSubject}" → ${existingTicketKey}`);
+        }
+      } catch { /* non-critical */ }
+    }
+  }
+
+  // 3e. Loose fallback: normalized-subject + same-sender match within a
+  // recent window. 3d above only catches a literal "Re:" prefix with an
+  // EXACT (case-insensitive) match against the stored summary -- it misses
+  // "Fw:"/"Fwd:"-only subjects, subjects with no prefix at all (forwarded by
+  // retyping instead of using the mail client's Forward button), and any
+  // case where the thread's headers got dropped along the way. Confirmed for
+  // real via a 60-day audit: dozens of Pre-Sales-Team duplicate-ticket pairs
+  // were delayed replies/forwards (hours to days apart, not a race) that
+  // fell through every other check here and created a brand new ticket
+  // instead of landing as a comment on the original. Scoped to the same
+  // sender + same space + last 90 days to avoid merging two unrelated
+  // tickets that coincidentally share a subject.
+  if (!existingTicketKey && fromEmail) {
+    const normSubject = normalizeSubject(subject);
+    if (normSubject) {
+      try {
+        const { pgPool: p } = await import('@/lib/pg-pool');
+        const res = await p.query(
+          `SELECT i.key, i.summary FROM issues i
+           JOIN spaces s ON i."spaceId" = s.id
+           LEFT JOIN users r ON r.id = i."reporterId"
+           WHERE s.key = $1 AND LOWER(r.email) = LOWER($2)
+             AND i."createdAt" > NOW() - INTERVAL '90 days'
+           ORDER BY i."createdAt" DESC LIMIT 50`,
+          [sk, fromEmail]
+        );
+        const match = res.rows.find((r) => normalizeSubject(r.summary) === normSubject);
+        if (match) {
+          existingTicketKey = match.key;
+          console.log(`[EmailWebhook] Normalized-subject + same-sender match: "${normSubject}" → ${existingTicketKey}`);
         }
       } catch { /* non-critical */ }
     }
