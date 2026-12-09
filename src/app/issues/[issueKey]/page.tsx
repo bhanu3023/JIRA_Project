@@ -3531,22 +3531,31 @@ export default function IssueDetailPage() {
                                 );
                               })}
                             </div>
-                            {/* Old → New value (skip for comments, created, and SLA events) */}
-                            {a.field !== 'comment' && a.field !== 'created' && a.field !== 'sla' && (
+                            {/* Old → New value (skip for comments, created, and SLA events).
+                                Root Cause/Fix Description/Description are rich-text fields --
+                                their oldValue/newValue are HTML, not plain text, so showing
+                                them verbatim here leaked raw markup like
+                                '<span style="--tw-border-sp...">' straight onto the page. */}
+                            {a.field !== 'comment' && a.field !== 'created' && a.field !== 'sla' && (() => {
+                              const isRichTextField = a.field === 'rootCause' || a.field === 'fixDescription' || a.field === 'description';
+                              const oldDisplay = isRichTextField && a.oldValue ? stripHtmlToText(a.oldValue).trim() : a.oldValue;
+                              const newDisplay = isRichTextField && a.newValue ? stripHtmlToText(a.newValue).trim() : a.newValue;
+                              return (
                               <div className="flex items-center gap-2 text-[12px]">
-                                {a.oldValue ? (
-                                  <span className="bg-red-50 text-red-600 px-2 py-0.5 rounded line-through max-w-[200px] truncate" title={a.oldValue}>{a.oldValue}</span>
+                                {oldDisplay ? (
+                                  <span className="bg-red-50 text-red-600 px-2 py-0.5 rounded line-through max-w-[200px] truncate" title={oldDisplay}>{oldDisplay}</span>
                                 ) : (
                                   <span className="text-gray-300 italic text-[11px]">None</span>
                                 )}
                                 <span className="text-gray-400">→</span>
-                                {a.newValue ? (
-                                  <span className="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-medium max-w-[200px] truncate" title={a.newValue}>{a.newValue}</span>
+                                {newDisplay ? (
+                                  <span className="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-medium max-w-[200px] truncate" title={newDisplay}>{newDisplay}</span>
                                 ) : (
                                   <span className="text-gray-300 italic text-[11px]">None</span>
                                 )}
                               </div>
-                            )}
+                              );
+                            })()}
                             {/* Full comment text -- skipped for a delete event, whose newValue
                                 is the literal marker "[deleted]", not real comment text.
                                 Used to be single-line-truncated to 120 chars, which cut
