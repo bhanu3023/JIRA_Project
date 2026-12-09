@@ -1799,17 +1799,16 @@ async function runDailyConsistencyCheck(): Promise<{ mbrFiltersIssues: string[];
 }
 
 // ── Daily worklog digest email ──────────────────────────────────────────────
-// Every morning, emails one summary of the PREVIOUS day's (IST) worklogs:
-// ticket worklogs (issue_worklogs) and Worklog-page activity entries
-// (activity_worklogs), grouped by person with totals.
-// Recipients: app_settings 'worklog_digest_recipients' (comma-separated).
-// Until that is set, it goes only to the default below, so the report
-// can be checked before anyone else receives it.
-const WORKLOG_DIGEST_DEFAULT_RECIPIENTS = ['bharath.tummaganti@cloudfuze.com'];
+// Every morning, emails the PREVIOUS day's (IST) worklogs -- ticket
+// worklogs (issue_worklogs) and task worklogs (activity_worklogs) -- as one
+// email per team (ENT, SMB).
+// To: app_settings 'worklog_digest_recipients' (comma-separated), or the
+// default below when not set.
+const WORKLOG_DIGEST_DEFAULT_RECIPIENTS = ['developmentteam@cloudfuze.com', 'migrationengineers@cloudfuze.com'];
 const WORKLOG_DIGEST_RECIPIENTS_KEY = 'worklog_digest_recipients';
-// CC'd on both worklog emails. app_settings 'worklog_digest_cc' (comma-
+// CC'd on both team emails. app_settings 'worklog_digest_cc' (comma-
 // separated) replaces this default once set.
-const WORKLOG_DIGEST_DEFAULT_CC = ['jyoshitha.dhannapaneni@cloudfuze.com'];
+const WORKLOG_DIGEST_DEFAULT_CC = ['sujana.manapuram@cloudfuze.com'];
 const WORKLOG_DIGEST_CC_KEY = 'worklog_digest_cc';
 
 // The teams and people shown in the digest, in this order. Edit this list
@@ -1914,10 +1913,10 @@ const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WOR
  *  yesterday). opts.scheduled: only send if it's past the send hour and
  *  not already sent today -- claimed atomically, so a restart or a second
  *  server instance never sends it twice. */
-// opts.type: which email(s) to send -- 'summary' (team totals), 'tasks'
-// (each person's task worklog entries) or 'both' (default, and what the
-// daily schedule sends).
-async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'summary' | 'tasks' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; cc?: string[]; sentSummary?: boolean | null; sentTasks?: boolean | null; taskEntries?: number; taskMinutes?: number }> {
+// Sends one email per team (ENT, SMB), each with a summary table and the
+// team's task worklog details. opts.type: 'ent' or 'smb' for just that
+// team's email; 'both' (default, and what the daily schedule sends).
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'ent' | 'smb' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; cc?: string[]; sentByTeam?: Record<string, boolean | null>; taskEntries?: number; taskMinutes?: number }> {
   const now = new Date();
   const todayIst = istDateString(now);
   const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
@@ -2009,118 +2008,99 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   const td = 'padding:6px 10px;border:1px solid #DFE1E6;font-size:13px';
   const th = 'padding:7px 10px;border:1px solid #DFE1E6;font-size:12px;text-align:left;background:#F4F5F7;color:#42526E';
   const num = 'text-align:right;white-space:nowrap';
+  const missing = ';background:#FFF4F4;color:#AE2A19';
+  const totalCell = `${td};${num};font-weight:700;background:#F4F5F7`;
   const timeCell = (m: number) => (m ? fmtMinutes(m) : '—');
-  let entries = 0, totalMinutes = 0;
-  const textLines: string[] = [`Worklog summary — ${dayLabel}`, ''];
-  const teamTables = WORKLOG_DIGEST_TEAMS.map((team) => {
-    let teamTicket = 0, teamActivity = 0, teamLogged = 0, teamCount = 0;
-    textLines.push(`${team.name} team`);
-    const body = team.groups.map((g) => {
-      const rows = g.members.map((m) => {
-        const t = byEmail.get(m.email) || { ticketMin: 0, activityMin: 0, entries: 0 };
-        const total = t.ticketMin + t.activityMin;
-        teamTicket += t.ticketMin; teamActivity += t.activityMin; teamCount++;
-        if (total) teamLogged++;
-        entries += t.entries;
-        textLines.push(`  ${m.name} (${g.role}): ${total ? fmtMinutes(total) : 'not logged'}`);
-        const missing = !total ? ';background:#FFF4F4;color:#AE2A19' : '';
-        return `<tr>
-          <td style="${td}${missing}">${escHtml(m.name)}</td>
-          <td style="${td}${missing}">${escHtml(g.role)}</td>
-          <td style="${td};${num}${missing}">${timeCell(t.ticketMin)}</td>
-          <td style="${td};${num}${missing}">${timeCell(t.activityMin)}</td>
-          <td style="${td};${num};font-weight:600${missing}">${total ? fmtMinutes(total) : 'Not logged'}</td>
+  const roleRow = (role: string, cols: number) => `<tr><td colspan="${cols}" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(role)}</td></tr>`;
+
+  // One email per team: 1. Summary (ticket / task / total per person),
+  // 2. Task worklog details (each task with its notes and time).
+  let entries = 0, totalMinutes = 0, taskEntries = 0, taskMinutes = 0;
+  const teamEmails = WORKLOG_DIGEST_TEAMS.map((team) => {
+    let tTicket = 0, tTask = 0, logged = 0, taskLogged = 0, count = 0;
+    const text: string[] = [`${team.name} worklog — ${dayLabel}`, '', '1. Summary'];
+    const summaryBody = team.groups.map((g) => roleRow(g.role, 5) + g.members.map((m) => {
+      const t = byEmail.get(m.email) || { ticketMin: 0, activityMin: 0, entries: 0 };
+      const total = t.ticketMin + t.activityMin;
+      tTicket += t.ticketMin; tTask += t.activityMin; count++;
+      if (total) logged++;
+      entries += t.entries;
+      text.push(`  ${m.name} (${g.role}): ${total ? `${fmtMinutes(total)} (tickets ${fmtMinutes(t.ticketMin)}, tasks ${fmtMinutes(t.activityMin)})` : 'not logged'}`);
+      const ms = total ? '' : missing;
+      return `<tr>
+        <td style="${td}${ms}">${escHtml(m.name)}</td>
+        <td style="${td}${ms}">${escHtml(g.role)}</td>
+        <td style="${td};${num}${ms}">${timeCell(t.ticketMin)}</td>
+        <td style="${td};${num}${ms}">${timeCell(t.activityMin)}</td>
+        <td style="${td};${num};font-weight:600${ms}">${total ? fmtMinutes(total) : 'Not logged'}</td>
+      </tr>`;
+    }).join('')).join('');
+    const tTotal = tTicket + tTask;
+    totalMinutes += tTotal;
+
+    text.push('', '2. Task worklog details');
+    const taskBody = team.groups.map((g) => roleRow(g.role, 4) + g.members.map((m) => {
+      const tasks = tasksByEmail.get(m.email) || [];
+      if (!tasks.length) {
+        text.push(`  ${m.name}: no task worklog`);
+        return `<tr><td style="${td}${missing}">${escHtml(m.name)}</td><td colspan="2" style="${td}${missing}">No task worklog</td><td style="${td};${num};font-weight:600${missing}">—</td></tr>`;
+      }
+      taskLogged++; taskEntries += tasks.length;
+      const total = tasks.reduce((s, t) => s + t.minutes, 0);
+      taskMinutes += total;
+      text.push(`  ${m.name} — ${fmtMinutes(total)}`, ...tasks.map((t) => `    ${fmtMinutes(t.minutes)}  ${t.task}${t.notes ? ` — ${t.notes}` : ''}`));
+      return tasks.map((t, i) => `<tr>
+          ${i === 0 ? `<td rowspan="${tasks.length + 1}" style="${td};vertical-align:top;font-weight:600">${escHtml(m.name)}</td>` : ''}
+          <td style="${td}">${escHtml(t.task)}</td>
+          <td style="${td};color:#42526E">${escHtml(t.notes) || '—'}</td>
+          <td style="${td};${num}">${fmtMinutes(t.minutes)}</td>
+        </tr>`).join('') + `<tr>
+          <td colspan="2" style="${td};text-align:right;color:#5E6C84;background:#FAFBFC">${escHtml(m.name)} total</td>
+          <td style="${td};${num};font-weight:700;background:#FAFBFC">${fmtMinutes(total)}</td>
         </tr>`;
-      }).join('');
-      return `<tr><td colspan="5" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(g.role)}</td></tr>${rows}`;
-    }).join('');
-    const teamTotal = teamTicket + teamActivity;
-    totalMinutes += teamTotal;
-    textLines.push(`  Total: ${fmtMinutes(teamTotal)} (${teamLogged}/${teamCount} logged)`, '');
-    return `
-    <h3 style="margin:24px 0 8px;font-size:16px">${escHtml(team.name)} team <span style="color:#5E6C84;font-weight:normal;font-size:13px">· ${teamLogged} of ${teamCount} logged · ${fmtMinutes(teamTotal)}</span></h3>
+    }).join('')).join('');
+    text.push('', `${team.name} total: ${fmtMinutes(tTotal)} (${logged}/${count} logged)`);
+
+    const html = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
+    <h2 style="margin:0 0 4px">${escHtml(team.name)} worklog — ${escHtml(dayLabel)}</h2>
+    <p style="color:#5E6C84;font-size:13px;margin:0">${logged} of ${count} people logged time · ${fmtMinutes(tTotal)} in total (${fmtMinutes(tTicket)} on tickets, ${fmtMinutes(tTask)} on tasks).</p>
+
+    <h3 style="margin:24px 0 4px;font-size:16px">1. Summary</h3>
+    <p style="color:#5E6C84;font-size:12px;margin:0 0 8px">Ticket worklog: time logged on tickets. Task worklog: time logged for work outside tickets.</p>
     <table style="border-collapse:collapse;width:100%;max-width:760px">
       <tr><th style="${th}">Name</th><th style="${th}">Role</th><th style="${th};${num}">Ticket worklog</th><th style="${th};${num}">Task worklog</th><th style="${th};${num}">Total</th></tr>
-      ${body}
+      ${summaryBody}
       <tr><td colspan="2" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} total</td>
-        <td style="${td};${num};font-weight:700;background:#F4F5F7">${timeCell(teamTicket)}</td>
-        <td style="${td};${num};font-weight:700;background:#F4F5F7">${timeCell(teamActivity)}</td>
-        <td style="${td};${num};font-weight:700;background:#F4F5F7">${fmtMinutes(teamTotal)}</td></tr>
-    </table>`;
-  }).join('');
-  const html = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
-    <h2 style="margin:0 0 4px">Worklog summary — ${escHtml(dayLabel)}</h2>
-    <p style="color:#5E6C84;font-size:13px;margin:0">Time logged by the ENT and SMB teams. Ticket worklog: time logged on tickets. Task worklog: time logged for work outside tickets (calls, meetings, monitoring migrations, etc.).</p>
-    ${teamTables}
-  </div>`;
-  const text = textLines.join('\n');
+        <td style="${totalCell}">${timeCell(tTicket)}</td><td style="${totalCell}">${timeCell(tTask)}</td><td style="${totalCell}">${fmtMinutes(tTotal)}</td></tr>
+    </table>
 
-  // ── Second email: each person's task worklog entries ──
-  // Same layout as the summary: ENT then SMB, grouped by role. Each person
-  // gets one row per task (name shown on the first), with their total.
-  let taskEntries = 0, taskMinutes = 0;
-  const taskText: string[] = [`Task worklog details — ${dayLabel}`, ''];
-  const taskTables = WORKLOG_DIGEST_TEAMS.map((team) => {
-    let teamMin = 0, teamLogged = 0, teamCount = 0;
-    taskText.push(`${team.name} team`);
-    const body = team.groups.map((g) => {
-      const rows = g.members.map((m) => {
-        const tasks = tasksByEmail.get(m.email) || [];
-        const total = tasks.reduce((s, t) => s + t.minutes, 0);
-        teamCount++; teamMin += total; taskEntries += tasks.length;
-        if (tasks.length) teamLogged++;
-        if (!tasks.length) {
-          taskText.push(`  ${m.name} (${g.role}): no task worklog`);
-          const missing = ';background:#FFF4F4;color:#AE2A19';
-          return `<tr>
-            <td style="${td}${missing}">${escHtml(m.name)}</td>
-            <td colspan="2" style="${td}${missing}">No task worklog</td>
-            <td style="${td};${num};font-weight:600${missing}">—</td>
-          </tr>`;
-        }
-        taskText.push(`  ${m.name} (${g.role}) — ${fmtMinutes(total)}`, ...tasks.map((t) => `    ${fmtMinutes(t.minutes)}  ${t.task}${t.notes ? ` — ${t.notes}` : ''}`));
-        const span = tasks.length + 1;
-        return tasks.map((t, i) => `<tr>
-            ${i === 0 ? `<td rowspan="${span}" style="${td};vertical-align:top;font-weight:600">${escHtml(m.name)}</td>` : ''}
-            <td style="${td}">${escHtml(t.task)}</td>
-            <td style="${td};color:#42526E">${escHtml(t.notes) || '—'}</td>
-            <td style="${td};${num}">${fmtMinutes(t.minutes)}</td>
-          </tr>`).join('') + `<tr>
-            <td colspan="2" style="${td};text-align:right;color:#5E6C84;background:#FAFBFC">${escHtml(m.name)} total</td>
-            <td style="${td};${num};font-weight:700;background:#FAFBFC">${fmtMinutes(total)}</td>
-          </tr>`;
-      }).join('');
-      return `<tr><td colspan="4" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(g.role)}</td></tr>${rows}`;
-    }).join('');
-    taskMinutes += teamMin;
-    taskText.push(`  Total: ${fmtMinutes(teamMin)} (${teamLogged}/${teamCount} logged tasks)`, '');
-    return `
-    <h3 style="margin:24px 0 8px;font-size:16px">${escHtml(team.name)} team <span style="color:#5E6C84;font-weight:normal;font-size:13px">· ${teamLogged} of ${teamCount} logged tasks · ${fmtMinutes(teamMin)}</span></h3>
+    <h3 style="margin:32px 0 4px;font-size:16px">2. Task worklog details</h3>
+    <p style="color:#5E6C84;font-size:12px;margin:0 0 8px">${taskLogged} of ${count} people logged tasks. Each task with its notes and time.</p>
     <table style="border-collapse:collapse;width:100%;max-width:760px">
       <tr><th style="${th}">Name</th><th style="${th}">Task</th><th style="${th}">Notes</th><th style="${th};${num}">Time</th></tr>
-      ${body}
-      <tr><td colspan="3" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} total</td>
-        <td style="${td};${num};font-weight:700;background:#F4F5F7">${fmtMinutes(teamMin)}</td></tr>
-    </table>`;
-  }).join('');
-  const taskHtml = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
-    <h2 style="margin:0 0 4px">Task worklog details — ${escHtml(dayLabel)}</h2>
-    <p style="color:#5E6C84;font-size:13px;margin:0">Each person's task worklog entries (work outside tickets) for the day: what they worked on, their notes, and the time logged.</p>
-    ${taskTables}
+      ${taskBody}
+      <tr><td colspan="3" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} task total</td>
+        <td style="${totalCell}">${fmtMinutes(tTask)}</td></tr>
+    </table>
   </div>`;
-
-  const send = (subject: string, h: string, t: string) => sendNotification(recipients, subject, h, t, undefined, undefined, undefined, cc).catch((e: any) => {
-    console.error(`[WorklogDigest] "${subject}" send threw:`, e?.message || e);
-    return false;
+    return { team: team.name, subject: `${team.name} worklog — ${dayLabel}`, html, text: text.join('\n') };
   });
-  const which = opts.type || 'both';
-  const sentSummary = which === 'tasks' ? null : await send(`Worklog summary — ${dayLabel}`, html, text);
-  const sentTasks = which === 'summary' ? null : await send(`Task worklog details — ${dayLabel}`, taskHtml, taskText.join('\n'));
-  const extra = { cc, sentSummary, sentTasks, taskEntries, taskMinutes };
+
+  // opts.type: 'ent' / 'smb' sends just that team's email; anything else both.
+  const which = String(opts.type || 'both').toUpperCase();
+  const sentByTeam: Record<string, boolean | null> = {};
+  for (const e of teamEmails) {
+    if (which !== 'BOTH' && which !== e.team) { sentByTeam[e.team] = null; continue; }
+    sentByTeam[e.team] = await sendNotification(recipients, e.subject, e.html, e.text, undefined, undefined, undefined, cc).catch((err: any) => {
+      console.error(`[WorklogDigest] "${e.subject}" send threw:`, err?.message || err);
+      return false;
+    });
+  }
+  const extra = { cc, sentByTeam, taskEntries, taskMinutes };
   // Counts as sent if anything went out; only a total failure retries.
-  const sent = sentSummary === true || sentTasks === true;
-  if (sentSummary === false || sentTasks === false) {
-    console.error(`[WorklogDigest] ${date} — summary sent: ${sentSummary}, task details sent: ${sentTasks}`);
+  const sent = Object.values(sentByTeam).some((v) => v === true);
+  if (Object.values(sentByTeam).some((v) => v === false)) {
+    console.error(`[WorklogDigest] ${date} — partial send:`, sentByTeam);
   }
   if (!sent) {
     // Release today's claim so the next 15-minute tick tries again,
@@ -20081,7 +20061,7 @@ async function _handleJiraPgApi(
   // also call it by hand to send one now:
   //   ?date=YYYY-MM-DD  the IST day to report (default: yesterday)
   //   ?to=<comma-separated addresses>  send just to these, this once
-  //   ?type=summary|tasks|both  which email(s) to send (default both)
+  //   ?type=ent|smb|both  which team's email to send (default both)
   // GET / PUT /admin/worklog-digest/recipients -- read or set who gets it
   // (body: { recipients: [<address>, ...] }).
   if (path === 'admin/worklog-digest' && method === 'POST') {
@@ -20092,7 +20072,7 @@ async function _handleJiraPgApi(
         date: url.searchParams.get('date') || undefined,
         scheduled: url.searchParams.get('scheduled') === 'true',
         to: to.length ? to : undefined,
-        type: (['summary', 'tasks', 'both'] as const).find((t) => t === url.searchParams.get('type')),
+        type: (['ent', 'smb', 'both'] as const).find((t) => t === (url.searchParams.get('type') || '').toLowerCase()),
       });
       return json(result);
     } catch (e: any) {
