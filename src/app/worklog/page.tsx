@@ -19,22 +19,19 @@ const ACTIVITY_TYPES = [
   'Attend the weekly communication training',
   'Complete courses',
   'Validate mappings and start migrations',
-  'Attend the daily meeting on updates',
   'Hand off to the next shift',
   'Write KB articles',
   'Investigate issues',
   'Join client calls',
   'Join internal calls',
   'PMO tracker update',
-  'Others',
 ] as const;
 
 // What the Dev queue logs instead -- shown in the Create form when the
 // entry is being logged for the Dev queue.
 const DEV_ACTIVITY_TYPES = [
   'Worked on automation',
-  'Attend the daily meeting on updates',
-  'Helping Team Members on tickets (Add Ticket Number Which Ticket You helped)',
+  'Supported team members with tickets',
   'QA Discussion And Migration Team discussion',
   'RCA Doc preparation',
   'Working with infra on deployment',
@@ -43,14 +40,10 @@ const DEV_ACTIVITY_TYPES = [
   'Investigate issues',
   'Join client calls',
   'Join internal calls',
-  'Others',
 ] as const;
 
-const HELPING_ON_TICKETS = 'Helping Team Members on tickets (Add Ticket Number Which Ticket You helped)';
-// No longer offered on Create, but entries logged under them still exist,
-// so keep them in the Activity filter. ("Monitor migrations and retry..."
-// is the former name of "Monitor migrations".)
-const LEGACY_ACTIVITY_TYPES = ['Monitor migrations and retry failed items from the UI', 'Create tickets'];
+// Notes must list the ticket number(s) helped on (see the Notes placeholder).
+const HELPING_ON_TICKETS = 'Supported team members with tickets';
 
 // People whose role is on the Migration team. They always get the Migration
 // activity list and never count under the Dev queue, even if they're also
@@ -63,8 +56,10 @@ const isDevQueue = (queue?: string | null) => String(queue || '').trim().toLower
 const activityTypesFor = (queue: string, role?: string | null): readonly string[] =>
   !isMigrationRole(role) && isDevQueue(queue) ? DEV_ACTIVITY_TYPES : ACTIVITY_TYPES;
 
-// Every activity from both lists, for the Activity filter.
-const ALL_ACTIVITY_TYPES = Array.from(new Set<string>([...ACTIVITY_TYPES, ...DEV_ACTIVITY_TYPES, ...LEGACY_ACTIVITY_TYPES]));
+// Every current activity from both lists, for the Activity filter. Removed
+// activities are left out on purpose; their old entries still show under
+// "All activities".
+const ALL_ACTIVITY_TYPES = Array.from(new Set<string>([...ACTIVITY_TYPES, ...DEV_ACTIVITY_TYPES]));
 
 type ActivityWorklogRow = {
   id: string;
