@@ -778,6 +778,7 @@ pool.query(`ALTER TABLE activity_worklogs ADD COLUMN IF NOT EXISTS "spaceKey" TE
 // A no-op once nothing is left under the old name.
 pool.query(`UPDATE activity_worklogs SET "activityType" = 'Worked on retries from the UI' WHERE "activityType" = 'Worked on retries failed in the UI'`).catch(() => {});
 pool.query(`UPDATE activity_worklogs SET "activityType" = 'Supported team members with tickets' WHERE "activityType" = 'Helping Team Members on tickets (Add Ticket Number Which Ticket You helped)'`).catch(() => {});
+pool.query(`UPDATE activity_worklogs SET "activityType" = 'Investigation' WHERE "activityType" = 'Investigate issues'`).catch(() => {});
 // Records every real (non-dev-mode) notification send attempt and its
 // outcome -- written by notification-service.ts's sendNotification, the
 // single choke point every notification email (status change, comment,

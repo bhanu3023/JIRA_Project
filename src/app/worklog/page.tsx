@@ -21,7 +21,7 @@ const ACTIVITY_TYPES = [
   'Validate mappings and start migrations',
   'Hand off to the next shift',
   'Write KB articles',
-  'Investigate issues',
+  'Investigation',
   'Join client calls',
   'Join internal calls',
   'PMO tracker update',
@@ -37,7 +37,7 @@ const DEV_ACTIVITY_TYPES = [
   'Working with infra on deployment',
   'Worked on Mantec project',
   'Wrote KB articles',
-  'Investigate issues',
+  'Investigation',
   'Join client calls',
   'Join internal calls',
 ] as const;
