@@ -5534,6 +5534,17 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                               <p className="text-[10.5px] text-gray-400 mt-2">
                                 {showAsBreach && breachedByName ? (
                                   <>Breached by <span className="font-semibold text-red-500">{breachedByName}</span></>
+                                ) : showAsBreach && String(slaDept || '').trim().toLowerCase() === 'any queue' ? (
+                                  // The ticket-wide Overall clock is never any
+                                  // one person's fault (see slaInstanceMatchesDept's
+                                  // own reasoning) -- but with no breachedByName to
+                                  // show instead, this fell through to "Resolved by
+                                  // <name>" styled in red, which reads exactly like
+                                  // a blame attribution even though it's only
+                                  // naming who clicked Resolve. Confirmed for real:
+                                  // read as "Ganesh K breached this" on CF-35988/
+                                  // CF-35991 even after explaining otherwise.
+                                  <>Resolved late — not attributed to any one person</>
                                 ) : (
                                   <>Resolved by <span className={`font-semibold ${s.history[0].wasBreached ? 'text-red-500' : 'text-gray-600'}`}>{s.history[0].resolvedByName}</span></>
                                 )}
