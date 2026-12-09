@@ -3442,8 +3442,24 @@ export default function IssueDetailPage() {
                         with a human one) never merge, even at an identical instant --
                         same rule Jira itself follows. */}
                     {(() => {
+                      // Sanity tickets don't use dept_sla_log at all -- their real SLA
+                      // is the separate Overall/QA/team clocks shown in the SLA panel
+                      // above and in the breach badges right below. The "SLA
+                      // started/resumed/paused/resolved — <dept>" lines below come from
+                      // a different, unrelated department-handoff tracker that still
+                      // runs on every ticket regardless of category; for a sanity ticket
+                      // it's pure bookkeeping noise that happens to say "SLA" and a real
+                      // department name, reading as if it were part of the actual SLA
+                      // story (confirmed confusing on CF-35988: "SLA resolved —
+                      // Migration" sitting right next to the correctly-labeled "Any
+                      // queue"/"QA" breach badges). Drop just those for sanity tickets;
+                      // real sanity SLA events (e.g. "SLA breach waived") are untouched.
+                      const isSanityTicket = String((issue as any).ticketCategory || '').trim().toLowerCase() === 'sanity';
+                      const visibleActivity = isSanityTicket
+                        ? issue.activity.filter((a: any) => !(a.field === 'sla' && /^SLA (started|resumed|paused|resolved) — /.test(a.newValue || '')))
+                        : issue.activity;
                       const groups: { key: string; user: any; createdAt: string; items: typeof issue.activity }[] = [];
-                      for (const a of issue.activity) {
+                      for (const a of visibleActivity) {
                         const last = groups[groups.length - 1];
                         const authorKey = a.user ? `${a.user.firstName || ''}_${a.user.lastName || ''}` : 'system';
                         if (last && last.key === authorKey && last.createdAt === a.createdAt) {
