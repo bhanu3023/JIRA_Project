@@ -194,6 +194,32 @@ export function getDeptColor(name: string): string {
   return DEPT_COLOR_PALETTE[Math.abs(hash) % DEPT_COLOR_PALETTE.length];
 }
 
+// Distinct palette for person avatars — separate from DEPT_COLOR_PALETTE so a
+// person's color and a department badge's color never get visually confused
+// for the same kind of thing.
+const AVATAR_COLOR_PALETTE = [
+  '#2563EB', '#059669', '#7C3AED', '#DC2626', '#D97706',
+  '#0D9488', '#DB2777', '#4F46E5', '#65A30D', '#0891B2',
+];
+
+/**
+ * Deterministic color for a person, by id (preferred) or full name — the
+ * same person always gets the same color everywhere they're shown, instead
+ * of a color hardcoded per FIELD (e.g. "every Assignee avatar is blue,
+ * every Reporter avatar is green" regardless of who it actually is, which
+ * made the same single person look like two different people depending on
+ * which field was showing them). Confirmed for real: a ticket where the
+ * assignee and reporter were the same person showed a blue "BS" avatar next
+ * to a green "BS" avatar.
+ */
+export function getAvatarColor(idOrName: string | null | undefined): string {
+  const key = String(idOrName || '').trim();
+  if (!key) return '#64748B';
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  return AVATAR_COLOR_PALETTE[Math.abs(hash) % AVATAR_COLOR_PALETTE.length];
+}
+
 export function timeAgo(date: string | undefined | null): string {
   if (!date) return '—';
   const seconds = Math.floor((Date.now() - new Date(date).getTime()) / 1000);

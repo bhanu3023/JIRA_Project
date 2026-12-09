@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT, todayLocalDate, workDateToIso, formatWorklogWhen } from '@/lib/time-spent';
-import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, buildMentionHtml } from '@/lib/utils';
+import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, getAvatarColor, buildMentionHtml } from '@/lib/utils';
 import { trackRecentItem } from '@/lib/recent-items';
 import { PriorityIcon, getPriorityMeta, getSelectablePriorities } from '@/components/ui/PriorityIcon';
 import RichTextEditor from '@/components/ui/RichTextEditor';
@@ -2574,7 +2574,7 @@ export default function IssueDetailPage() {
                       </span>
                     )}
                     {child.assignee && (
-                      <div className="w-6 h-6 rounded-full bg-blue-500 flex items-center justify-center text-white text-[9px] font-bold shrink-0">
+                      <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[9px] font-bold shrink-0" style={{ backgroundColor: getAvatarColor(child.assignee.id) }}>
                         {getInitials(child.assignee.firstName, child.assignee.lastName)}
                       </div>
                     )}
@@ -3831,7 +3831,7 @@ export default function IssueDetailPage() {
                     className={`flex items-center gap-2 hover:bg-white rounded-md px-1.5 py-1 -ml-1.5 transition-colors w-full ${isHistoricalDeptLocked ? 'cursor-not-allowed opacity-70' : ''}`}>
                     {displayAssignee ? (
                       <>
-                        <div className="w-6 h-6 rounded-full bg-blue-500 flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0">
+                        <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(displayAssignee.id) }}>
                           {getInitials(displayAssignee.firstName, displayAssignee.lastName)}
                         </div>
                         <span className="text-[13px] text-gray-800 font-medium truncate">{displayAssignee.firstName} {displayAssignee.lastName}</span>
@@ -3869,7 +3869,7 @@ export default function IssueDetailPage() {
                             {user && (
                               <button onClick={() => { handleAssigneeChange(user.id); setAssigneeSearch(''); }}
                                 className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-blue-50 ${issue.assignee?.id === user.id ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-700'}`}>
-                                <div className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center text-white text-[8px] font-bold flex-shrink-0">{getInitials((user as any).firstName, (user as any).lastName)}</div>
+                                <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(user.id) }}>{getInitials((user as any).firstName, (user as any).lastName)}</div>
                                 <span className="flex-1 text-left truncate">
                                   {(user as any).firstName} {(user as any).lastName}
                                   <span className="ml-1 text-[11px] text-blue-500 font-normal">(Assign to me)</span>
@@ -3891,7 +3891,7 @@ export default function IssueDetailPage() {
                             return (
                               <button key={mb.id} onClick={() => { handleAssigneeChange(mb.id); setAssigneeSearch(''); }}
                                 className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-gray-50 ${isSel ? 'text-blue-600 font-medium' : 'text-gray-700'}`}>
-                                <div className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center text-white text-[8px] font-bold">{getInitials(mb.firstName, mb.lastName)}</div>
+                                <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: getAvatarColor(mb.id) }}>{getInitials(mb.firstName, mb.lastName)}</div>
                                 <span className="flex-1 text-left truncate">{mb.firstName} {mb.lastName}</span>
                                 {isSel && <Check size={11} className="ml-auto text-blue-600" />}
                               </button>
@@ -3913,7 +3913,7 @@ export default function IssueDetailPage() {
                     className="flex items-center gap-2 hover:bg-white rounded-md px-1.5 py-1 -ml-1.5 transition-colors w-full">
                     {issue.reporter ? (
                       <>
-                        <div className="w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0">
+                        <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(issue.reporter.id) }}>
                           {getInitials(issue.reporter.firstName, issue.reporter.lastName)}
                         </div>
                         <span className="text-[13px] text-gray-800 font-medium truncate">{issue.reporter.firstName} {issue.reporter.lastName}</span>
@@ -3960,7 +3960,7 @@ export default function IssueDetailPage() {
                             return (
                               <button key={mb.id} onClick={() => { handleReporterChange(mb.id); setReporterSearch(''); }}
                                 className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-gray-50 ${isSel ? 'text-blue-600 font-medium' : 'text-gray-700'}`}>
-                                <div className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[8px] font-bold">{getInitials(mb.firstName, mb.lastName)}</div>
+                                <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: getAvatarColor(mb.id) }}>{getInitials(mb.firstName, mb.lastName)}</div>
                                 <span className="flex-1 text-left truncate">{mb.firstName} {mb.lastName}</span>
                                 {isSel && <Check size={11} className="ml-auto text-blue-600" />}
                               </button>
@@ -4102,7 +4102,7 @@ export default function IssueDetailPage() {
                   className={`flex items-center gap-2 hover:bg-white rounded-md px-1.5 py-1 -ml-1.5 transition-colors w-full ${isHistoricalDeptLocked ? 'cursor-not-allowed opacity-70' : ''}`}>
                   {displayAssignee ? (
                     <>
-                      <div className="w-6 h-6 rounded-full bg-blue-500 flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0">
+                      <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(displayAssignee.id) }}>
                         {getInitials(displayAssignee.firstName, displayAssignee.lastName)}
                       </div>
                       <span className="text-[13px] text-gray-800 font-medium truncate">{displayAssignee.firstName} {displayAssignee.lastName}</span>
@@ -4140,7 +4140,7 @@ export default function IssueDetailPage() {
                           {user && (
                             <button onClick={() => { handleAssigneeChange(user.id); setAssigneeSearch(''); }}
                               className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-blue-50 ${issue.assignee?.id === user.id ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-700'}`}>
-                              <div className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center text-white text-[8px] font-bold flex-shrink-0">{getInitials(user.firstName, user.lastName)}</div>
+                              <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(user.id) }}>{getInitials(user.firstName, user.lastName)}</div>
                               <span className="flex-1 text-left truncate">
                                 {user.firstName} {user.lastName}
                                 <span className="ml-1 text-[11px] text-blue-500 font-normal">(Assign to me)</span>
@@ -4162,7 +4162,7 @@ export default function IssueDetailPage() {
                           return (
                             <button key={mb.id} onClick={() => { handleAssigneeChange(mb.id); setAssigneeSearch(''); }}
                               className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-gray-50 ${isSel ? 'text-blue-600 font-medium' : 'text-gray-700'}`}>
-                              <div className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center text-white text-[8px] font-bold">{getInitials(mb.firstName, mb.lastName)}</div>
+                              <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: getAvatarColor(mb.id) }}>{getInitials(mb.firstName, mb.lastName)}</div>
                               <span className="flex-1 text-left truncate">{mb.firstName} {mb.lastName}</span>
                               {isSel && <Check size={11} className="ml-auto text-blue-600" />}
                             </button>
@@ -4184,7 +4184,7 @@ export default function IssueDetailPage() {
                   className="flex items-center gap-2 hover:bg-white rounded-md px-1.5 py-1 -ml-1.5 transition-colors w-full">
                   {issue.reporter ? (
                     <>
-                      <div className="w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0">
+                      <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0" style={{ backgroundColor: getAvatarColor(issue.reporter.id) }}>
                         {getInitials(issue.reporter.firstName, issue.reporter.lastName)}
                       </div>
                       <span className="text-[13px] text-gray-800 font-medium truncate">{issue.reporter.firstName} {issue.reporter.lastName}</span>
@@ -4231,7 +4231,7 @@ export default function IssueDetailPage() {
                           return (
                             <button key={mb.id} onClick={() => { handleReporterChange(mb.id); setReporterSearch(''); }}
                               className={`w-full flex items-center gap-2 px-3 py-2 text-[12.5px] hover:bg-gray-50 ${isSel ? 'text-blue-600 font-medium' : 'text-gray-700'}`}>
-                              <div className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[8px] font-bold">{getInitials(mb.firstName, mb.lastName)}</div>
+                              <div className="w-5 h-5 rounded-full flex items-center justify-center text-white text-[8px] font-bold" style={{ backgroundColor: getAvatarColor(mb.id) }}>{getInitials(mb.firstName, mb.lastName)}</div>
                               <span className="flex-1 text-left truncate">{mb.firstName} {mb.lastName}</span>
                               {isSel && <Check size={11} className="ml-auto text-blue-600" />}
                             </button>
