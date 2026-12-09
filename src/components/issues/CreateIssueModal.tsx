@@ -478,7 +478,12 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // IT Administration's own board never requires Infra Issue Type -- by
   // request. Every other board keeps it required when department is Infra.
   const isITAdminBoard = selectedSpaceKey.toUpperCase() === 'IA';
-  const ticketCategoryRequired = !OPTIONAL_TICKET_CATEGORY_SPACE_KEYS.has(selectedSpaceKey.toUpperCase());
+  // Not required for a QA-queue ticket either, by request -- same exemption
+  // shape as skipsProjectManager above, just for this one field: QA's own
+  // tickets don't fit the "what kind of problem" categories this field
+  // offers, regardless of which board the QA queue lives on.
+  const ticketCategoryRequired = !OPTIONAL_TICKET_CATEGORY_SPACE_KEYS.has(selectedSpaceKey.toUpperCase())
+    && form.department.trim().toLowerCase() !== 'qa';
   const showMigrationFields = !NON_MIGRATION_SPACE_KEYS.has(selectedSpaceKey.toUpperCase());
 
   // Narrow the Status dropdown to the selected queue's own status list, same
