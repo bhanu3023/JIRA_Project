@@ -3506,7 +3506,7 @@ export default function IssueDetailPage() {
                                   .map((h: any) => ({ s, h }))
                               ).map(({ s, h }: any, i: number) => {
                                 const overMs = new Date(h.resolvedAt).getTime() - new Date(s.dueTime).getTime();
-                                const dept = s.deptName || (issue as any).current_department || null;
+                                const dept = s.sanity ? (s.sanityBadge || null) : (s.deptName || (issue as any).current_department || null);
                                 const breachedByName = getBreachedByName(issue.activity, dept);
                                 return (
                                   <span key={`${s.policyId}_${i}`} className="inline-flex items-center gap-1 text-[9.5px] font-bold text-red-600 bg-red-50 border border-red-200 rounded-full px-1.5 py-0.5">
