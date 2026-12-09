@@ -773,6 +773,10 @@ pool.query(`CREATE INDEX IF NOT EXISTS activity_worklogs_user_idx ON activity_wo
 // form). Entries from before these columns existed stay NULL and are placed
 // by the author's queue membership instead (see GET /activity-worklogs).
 pool.query(`ALTER TABLE activity_worklogs ADD COLUMN IF NOT EXISTS "spaceKey" TEXT, ADD COLUMN IF NOT EXISTS queue TEXT`).catch(() => {});
+// Activity renamed on the Worklog page -- move existing entries to the new
+// name so filters, exports and the worklog emails show one activity, not two.
+// A no-op once nothing is left under the old name.
+pool.query(`UPDATE activity_worklogs SET "activityType" = 'Worked on retries from the UI' WHERE "activityType" = 'Worked on retries failed in the UI'`).catch(() => {});
 // Records every real (non-dev-mode) notification send attempt and its
 // outcome -- written by notification-service.ts's sendNotification, the
 // single choke point every notification email (status change, comment,
@@ -1803,6 +1807,10 @@ async function runDailyConsistencyCheck(): Promise<{ mbrFiltersIssues: string[];
 // can be checked before anyone else receives it.
 const WORKLOG_DIGEST_DEFAULT_RECIPIENTS = ['bharath.tummaganti@cloudfuze.com'];
 const WORKLOG_DIGEST_RECIPIENTS_KEY = 'worklog_digest_recipients';
+// CC'd on both worklog emails. app_settings 'worklog_digest_cc' (comma-
+// separated) replaces this default once set.
+const WORKLOG_DIGEST_DEFAULT_CC = ['jyoshitha.dhannapaneni@cloudfuze.com'];
+const WORKLOG_DIGEST_CC_KEY = 'worklog_digest_cc';
 
 // The teams and people shown in the digest, in this order. Edit this list
 // when someone joins, leaves or moves team. Emails are the same accounts
@@ -1886,15 +1894,21 @@ const fmtMinutes = (m: number) => {
   return h ? (mm ? `${h}h ${mm}m` : `${h}h`) : `${mm}m`;
 };
 
-async function getWorklogDigestRecipients(): Promise<string[]> {
+// A saved address list from app_settings, or the default when none is saved.
+// A saved empty value counts as "saved" for CC (so CC can be turned off).
+async function getWorklogDigestList(key: string, fallback: string[], emptyMeansNone = false): Promise<string[]> {
   try {
-    const r = await pool.query(`SELECT value FROM app_settings WHERE key = $1`, [WORKLOG_DIGEST_RECIPIENTS_KEY]);
-    const list = String(r.rows[0]?.value || '')
-      .split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
-    if (list.length) return Array.from(new Set(list));
+    const r = await pool.query(`SELECT value FROM app_settings WHERE key = $1`, [key]);
+    if (r.rows.length) {
+      const list = String(r.rows[0].value || '')
+        .split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+      if (list.length || emptyMeansNone) return Array.from(new Set(list));
+    }
   } catch { /* table may not exist yet -- use the default */ }
-  return WORKLOG_DIGEST_DEFAULT_RECIPIENTS;
+  return fallback;
 }
+const getWorklogDigestRecipients = () => getWorklogDigestList(WORKLOG_DIGEST_RECIPIENTS_KEY, WORKLOG_DIGEST_DEFAULT_RECIPIENTS);
+const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WORKLOG_DIGEST_DEFAULT_CC, true);
 
 /** Builds and sends the digest for one IST day ("YYYY-MM-DD", default
  *  yesterday). opts.scheduled: only send if it's past the send hour and
@@ -1903,13 +1917,15 @@ async function getWorklogDigestRecipients(): Promise<string[]> {
 // opts.type: which email(s) to send -- 'summary' (team totals), 'tasks'
 // (each person's task worklog entries) or 'both' (default, and what the
 // daily schedule sends).
-async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'summary' | 'tasks' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; sentSummary?: boolean | null; sentTasks?: boolean | null; taskEntries?: number; taskMinutes?: number }> {
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'summary' | 'tasks' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; cc?: string[]; sentSummary?: boolean | null; sentTasks?: boolean | null; taskEntries?: number; taskMinutes?: number }> {
   const now = new Date();
   const todayIst = istDateString(now);
   const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
     ? opts.date
     : istDateString(new Date(now.getTime() - 24 * 3600_000));
   const recipients = opts.to?.length ? opts.to : await getWorklogDigestRecipients();
+  // A one-off ?to= test send goes only to those addresses, no CC.
+  const cc = opts.to?.length ? [] : await getWorklogDigestCc();
 
   if (opts.scheduled) {
     const istHour = new Date(now.getTime() + IST_OFFSET_MS).getUTCHours();
@@ -2093,14 +2109,14 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     ${taskTables}
   </div>`;
 
-  const send = (subject: string, h: string, t: string) => sendNotification(recipients, subject, h, t).catch((e: any) => {
+  const send = (subject: string, h: string, t: string) => sendNotification(recipients, subject, h, t, undefined, undefined, undefined, cc).catch((e: any) => {
     console.error(`[WorklogDigest] "${subject}" send threw:`, e?.message || e);
     return false;
   });
   const which = opts.type || 'both';
   const sentSummary = which === 'tasks' ? null : await send(`Worklog summary — ${dayLabel}`, html, text);
   const sentTasks = which === 'summary' ? null : await send(`Task worklog details — ${dayLabel}`, taskHtml, taskText.join('\n'));
-  const extra = { sentSummary, sentTasks, taskEntries, taskMinutes };
+  const extra = { cc, sentSummary, sentTasks, taskEntries, taskMinutes };
   // Counts as sent if anything went out; only a total failure retries.
   const sent = sentSummary === true || sentTasks === true;
   if (sentSummary === false || sentTasks === false) {
@@ -20087,18 +20103,21 @@ async function _handleJiraPgApi(
   if (path === 'admin/worklog-digest/recipients' && (method === 'GET' || method === 'PUT')) {
     if (!isAdmin) return json({ error: 'Admin only' }, 403);
     if (method === 'PUT') {
+      // Body: { recipients?: [...], cc?: [...] } -- only the keys sent change.
       const body = await readJson(req);
-      const list: string[] = (Array.isArray(body.recipients) ? body.recipients : String(body.recipients || '').split(/[,;\s]+/))
+      const parse = (v: unknown): string[] => Array.from(new Set((Array.isArray(v) ? v : String(v || '').split(/[,;\s]+/))
         .map((e: any) => String(e).trim().toLowerCase())
-        .filter((e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+        .filter((e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))));
       await pool.query(`CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW())`);
-      await pool.query(
+      const save = (key: string, list: string[]) => pool.query(
         `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW())
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-        [WORKLOG_DIGEST_RECIPIENTS_KEY, Array.from(new Set(list)).join(',')]
+        [key, list.join(',')]
       );
+      if ('recipients' in body) await save(WORKLOG_DIGEST_RECIPIENTS_KEY, parse(body.recipients));
+      if ('cc' in body) await save(WORKLOG_DIGEST_CC_KEY, parse(body.cc));
     }
-    return json({ recipients: await getWorklogDigestRecipients() });
+    return json({ recipients: await getWorklogDigestRecipients(), cc: await getWorklogDigestCc() });
   }
 
   // POST /admin/ai-suggestion-scan -- runs automatically every 30 minutes

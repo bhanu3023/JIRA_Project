@@ -13,7 +13,7 @@ import { Clock, Calendar, X, Search, ChevronDown, Plus, Trash2, Download } from 
 // specially wherever this list is used.
 const ACTIVITY_TYPES = [
   'Monitor migrations',
-  'Worked on retries failed in the UI',
+  'Worked on retries from the UI',
   'Analyse reports and send them to the customer',
   'Work on automation',
   'Attend the weekly communication training',

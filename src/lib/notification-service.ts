@@ -264,7 +264,7 @@ async function getGraphMailToken(email: string): Promise<string | null> {
 }
 
 // ── Send via Microsoft Graph API (OAuth fallback when SMTP not configured) ─────
-async function sendViaGraph(opts: { from: string; to: string[]; subject: string; html: string; text: string; inReplyTo?: string; attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }> }) {
+async function sendViaGraph(opts: { from: string; to: string[]; cc?: string[]; subject: string; html: string; text: string; inReplyTo?: string; attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }> }) {
   try {
     const { getOAuthTokens } = await import('@/lib/oauth-service');
     const tokens = getOAuthTokens(opts.from);
@@ -280,11 +280,16 @@ async function sendViaGraph(opts: { from: string; to: string[]; subject: string;
     // notification (e.g. status change with 3 watchers) land in ~1 round-trip
     // instead of 3 serial ones.
     const failedRecipients: string[] = [];
-    await Promise.all(opts.to.map(async (recipient) => {
+    // With a CC list it's one email: everyone in To, the CC list in Cc, so
+    // recipients see who else got it. Otherwise one email per recipient.
+    const envelopes: string[][] = opts.cc?.length ? [opts.to] : opts.to.map((r) => [r]);
+    await Promise.all(envelopes.map(async (group) => {
+      const recipient = group.join(', ');
       const message: any = {
         subject: opts.subject,
         body: { contentType: 'HTML', content: opts.html },
-        toRecipients: [{ emailAddress: { address: recipient } }],
+        toRecipients: group.map((address) => ({ emailAddress: { address } })),
+        ...(opts.cc?.length ? { ccRecipients: opts.cc.map((address) => ({ emailAddress: { address } })) } : {}),
         // Only affects how the sender shows up for recipients OUTSIDE this
         // mailbox's own Microsoft 365 tenant (e.g. customers on another
         // domain) — for internal-to-internal mail, Exchange resolves the
@@ -493,8 +498,10 @@ async function logNotificationOutcome(success: boolean, subject: string, to: str
 // SMTP account (Microsoft 365 rejects legacy basic-auth SMTP for many
 // tenants) silently dropped the notification instead of falling back —
 // assignees and reporters got nothing, with no visible error.
-export async function sendNotification(to: string[], subject: string, html: string, text: string, inReplyTo?: string, fromEmail?: string, attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }>): Promise<boolean> {
+export async function sendNotification(to: string[], subject: string, html: string, text: string, inReplyTo?: string, fromEmail?: string, attachments?: Array<{ filename: string; content: Buffer; cid: string; contentType: string }>, cc?: string[]): Promise<boolean> {
   const uniqueTo = Array.from(new Set(to.filter(Boolean)));
+  // Optional CC list (one email, everyone visible), minus anyone already in To.
+  const uniqueCc = Array.from(new Set((cc || []).filter(Boolean).map((e) => e.toLowerCase().trim()))).filter((e) => !uniqueTo.some((t) => t.toLowerCase() === e));
   if (!uniqueTo.length) return false;
 
   // Local/dev environments reuse the SAME production SMTP and OAuth mailbox
@@ -510,7 +517,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
   }
 
   if (fromEmail) {
-    const sentViaTicketInbox = await sendViaGraph({ from: fromEmail, to: uniqueTo, subject, html, text, inReplyTo, attachments });
+    const sentViaTicketInbox = await sendViaGraph({ from: fromEmail, to: uniqueTo, cc: uniqueCc, subject, html, text, inReplyTo, attachments });
     if (sentViaTicketInbox) { logNotificationOutcome(true, subject, uniqueTo, `graph:${fromEmail}`); return true; }
   }
 
@@ -524,7 +531,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
   // only ever send through Graph/OAuth, never through this SMTP path --
   // it has to be tried up here, not as SMTP's fallback.
   const defaultSender = (process.env.DEFAULT_NOTIFICATION_SENDER || '').toLowerCase().trim();
-  if (defaultSender && await sendViaGraph({ from: defaultSender, to: uniqueTo, subject, html, text, inReplyTo, attachments })) {
+  if (defaultSender && await sendViaGraph({ from: defaultSender, to: uniqueTo, cc: uniqueCc, subject, html, text, inReplyTo, attachments })) {
     logNotificationOutcome(true, subject, uniqueTo, `graph:${defaultSender}`);
     return true;
   }
@@ -543,6 +550,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
       const mailOpts: any = {
         from:    `"${FROM_NAME}" <${FROM_EMAIL}>`,
         to:      uniqueTo.join(', '),
+        ...(uniqueCc.length ? { cc: uniqueCc.join(', ') } : {}),
         subject,
         html,
         text,
@@ -579,7 +587,7 @@ export async function sendNotification(to: string[], subject: string, html: stri
   // (or several) accounts' tokens having quietly expired without turning a
   // single notification send into a long serial sweep of the whole table.
   for (const candidate of candidates.slice(0, 10)) {
-    if (await sendViaGraph({ from: candidate, to: uniqueTo, subject, html, text, inReplyTo, attachments })) {
+    if (await sendViaGraph({ from: candidate, to: uniqueTo, cc: uniqueCc, subject, html, text, inReplyTo, attachments })) {
       logNotificationOutcome(true, subject, uniqueTo, `graph:${candidate}`);
       return true;
     }
