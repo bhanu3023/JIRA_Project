@@ -1900,7 +1900,10 @@ async function getWorklogDigestRecipients(): Promise<string[]> {
  *  yesterday). opts.scheduled: only send if it's past the send hour and
  *  not already sent today -- claimed atomically, so a restart or a second
  *  server instance never sends it twice. */
-async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[] } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[] }> {
+// opts.type: which email(s) to send -- 'summary' (team totals), 'tasks'
+// (each person's task worklog entries) or 'both' (default, and what the
+// daily schedule sends).
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'summary' | 'tasks' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; sentSummary?: boolean | null; sentTasks?: boolean | null; taskEntries?: number; taskMinutes?: number }> {
   const now = new Date();
   const todayIst = istDateString(now);
   const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
@@ -1957,6 +1960,8 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   const noUserAccount = rosterEmails.filter((e) => !knownEmails.has(e));
   const nameTokens = (s: string) => String(s || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   const byEmail = new Map<string, { ticketMin: number; activityMin: number; entries: number }>();
+  // Each person's individual task worklog entries, for the task details email.
+  const tasksByEmail = new Map<string, Array<{ task: string; notes: string; minutes: number }>>();
   const tally = (r: any, kind: 'ticketMin' | 'activityMin') => {
     let email = (r.authorId && emailById.get(r.authorId)) || String(r.authorEmail || '').toLowerCase();
     if (!rosterEmails.includes(email)) {
@@ -1971,6 +1976,15 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     cur[kind] += Number(r.timeSpentMinutes) || 0;
     cur.entries += 1;
     byEmail.set(email, cur);
+    if (kind === 'activityMin') {
+      const list = tasksByEmail.get(email) || [];
+      list.push({
+        task: r.activityType === 'Others' && r.customReason ? `Others: ${r.customReason}` : String(r.activityType || ''),
+        notes: String(r.description || ''),
+        minutes: Number(r.timeSpentMinutes) || 0,
+      });
+      tasksByEmail.set(email, list);
+    }
   };
   for (const r of ticketRows.rows) tally(r, 'ticketMin');
   for (const r of activityRows.rows) tally(r, 'activityMin');
@@ -2025,10 +2039,73 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   </div>`;
   const text = textLines.join('\n');
 
-  const sent = await sendNotification(recipients, `Worklog summary — ${dayLabel}`, html, text).catch((e: any) => {
-    console.error('[WorklogDigest] send threw:', e?.message || e);
+  // ── Second email: each person's task worklog entries ──
+  // Same layout as the summary: ENT then SMB, grouped by role. Each person
+  // gets one row per task (name shown on the first), with their total.
+  let taskEntries = 0, taskMinutes = 0;
+  const taskText: string[] = [`Task worklog details — ${dayLabel}`, ''];
+  const taskTables = WORKLOG_DIGEST_TEAMS.map((team) => {
+    let teamMin = 0, teamLogged = 0, teamCount = 0;
+    taskText.push(`${team.name} team`);
+    const body = team.groups.map((g) => {
+      const rows = g.members.map((m) => {
+        const tasks = tasksByEmail.get(m.email) || [];
+        const total = tasks.reduce((s, t) => s + t.minutes, 0);
+        teamCount++; teamMin += total; taskEntries += tasks.length;
+        if (tasks.length) teamLogged++;
+        if (!tasks.length) {
+          taskText.push(`  ${m.name} (${g.role}): no task worklog`);
+          const missing = ';background:#FFF4F4;color:#AE2A19';
+          return `<tr>
+            <td style="${td}${missing}">${escHtml(m.name)}</td>
+            <td colspan="2" style="${td}${missing}">No task worklog</td>
+            <td style="${td};${num};font-weight:600${missing}">—</td>
+          </tr>`;
+        }
+        taskText.push(`  ${m.name} (${g.role}) — ${fmtMinutes(total)}`, ...tasks.map((t) => `    ${fmtMinutes(t.minutes)}  ${t.task}${t.notes ? ` — ${t.notes}` : ''}`));
+        const span = tasks.length + 1;
+        return tasks.map((t, i) => `<tr>
+            ${i === 0 ? `<td rowspan="${span}" style="${td};vertical-align:top;font-weight:600">${escHtml(m.name)}</td>` : ''}
+            <td style="${td}">${escHtml(t.task)}</td>
+            <td style="${td};color:#42526E">${escHtml(t.notes) || '—'}</td>
+            <td style="${td};${num}">${fmtMinutes(t.minutes)}</td>
+          </tr>`).join('') + `<tr>
+            <td colspan="2" style="${td};text-align:right;color:#5E6C84;background:#FAFBFC">${escHtml(m.name)} total</td>
+            <td style="${td};${num};font-weight:700;background:#FAFBFC">${fmtMinutes(total)}</td>
+          </tr>`;
+      }).join('');
+      return `<tr><td colspan="4" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(g.role)}</td></tr>${rows}`;
+    }).join('');
+    taskMinutes += teamMin;
+    taskText.push(`  Total: ${fmtMinutes(teamMin)} (${teamLogged}/${teamCount} logged tasks)`, '');
+    return `
+    <h3 style="margin:24px 0 8px;font-size:16px">${escHtml(team.name)} team <span style="color:#5E6C84;font-weight:normal;font-size:13px">· ${teamLogged} of ${teamCount} logged tasks · ${fmtMinutes(teamMin)}</span></h3>
+    <table style="border-collapse:collapse;width:100%;max-width:760px">
+      <tr><th style="${th}">Name</th><th style="${th}">Task</th><th style="${th}">Notes</th><th style="${th};${num}">Time</th></tr>
+      ${body}
+      <tr><td colspan="3" style="${td};font-weight:700;background:#F4F5F7">${escHtml(team.name)} total</td>
+        <td style="${td};${num};font-weight:700;background:#F4F5F7">${fmtMinutes(teamMin)}</td></tr>
+    </table>`;
+  }).join('');
+  const taskHtml = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
+    <h2 style="margin:0 0 4px">Task worklog details — ${escHtml(dayLabel)}</h2>
+    <p style="color:#5E6C84;font-size:13px;margin:0">Each person's task worklog entries (work outside tickets) for the day: what they worked on, their notes, and the time logged.</p>
+    ${taskTables}
+  </div>`;
+
+  const send = (subject: string, h: string, t: string) => sendNotification(recipients, subject, h, t).catch((e: any) => {
+    console.error(`[WorklogDigest] "${subject}" send threw:`, e?.message || e);
     return false;
   });
+  const which = opts.type || 'both';
+  const sentSummary = which === 'tasks' ? null : await send(`Worklog summary — ${dayLabel}`, html, text);
+  const sentTasks = which === 'summary' ? null : await send(`Task worklog details — ${dayLabel}`, taskHtml, taskText.join('\n'));
+  const extra = { sentSummary, sentTasks, taskEntries, taskMinutes };
+  // Counts as sent if anything went out; only a total failure retries.
+  const sent = sentSummary === true || sentTasks === true;
+  if (sentSummary === false || sentTasks === false) {
+    console.error(`[WorklogDigest] ${date} — summary sent: ${sentSummary}, task details sent: ${sentTasks}`);
+  }
   if (!sent) {
     // Release today's claim so the next 15-minute tick tries again,
     // instead of the day being silently skipped.
@@ -2039,10 +2116,10 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
       ? 'not production -- emails are only logged, not sent'
       : 'every send method failed -- see notification_log and the [Notification] server log lines';
     console.error(`[WorklogDigest] ${date} — NOT sent to ${recipients.join(', ')}: ${reason}`);
-    return { sent: false, reason, date, recipients, entries, totalMinutes, noUserAccount };
+    return { sent: false, reason, date, recipients, entries, totalMinutes, noUserAccount, ...extra };
   }
   console.log(`[WorklogDigest] ${date} — ${entries} entries, ${fmtMinutes(totalMinutes)}, sent to ${recipients.join(', ')}`);
-  return { sent: true, date, recipients, entries, totalMinutes, noUserAccount };
+  return { sent: true, date, recipients, entries, totalMinutes, noUserAccount, ...extra };
 }
 
 function stripRichTextToPlain(html: string): string {
@@ -19955,6 +20032,7 @@ async function _handleJiraPgApi(
   // also call it by hand to send one now:
   //   ?date=YYYY-MM-DD  the IST day to report (default: yesterday)
   //   ?to=<comma-separated addresses>  send just to these, this once
+  //   ?type=summary|tasks|both  which email(s) to send (default both)
   // GET / PUT /admin/worklog-digest/recipients -- read or set who gets it
   // (body: { recipients: [<address>, ...] }).
   if (path === 'admin/worklog-digest' && method === 'POST') {
@@ -19965,6 +20043,7 @@ async function _handleJiraPgApi(
         date: url.searchParams.get('date') || undefined,
         scheduled: url.searchParams.get('scheduled') === 'true',
         to: to.length ? to : undefined,
+        type: (['summary', 'tasks', 'both'] as const).find((t) => t === url.searchParams.get('type')),
       });
       return json(result);
     } catch (e: any) {
