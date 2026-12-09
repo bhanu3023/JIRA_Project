@@ -17,7 +17,7 @@ import { INTERNAL_JOB_SECRET } from '@/lib/internal-job-secret';
 import { handleKbApi, kbSchemaReady, rerouteKbApprovals } from '@/lib/kb-api';
 import { handleTestRepoApi, isQaQueueMember } from '@/lib/test-repo-api';
 import { handleSavedFiltersApi } from '@/lib/saved-filters-api';
-import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict } from '@/lib/sanity-sla';
+import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict, isSanityCategory } from '@/lib/sanity-sla';
 import { resolveMcpAccessToken, isMcpAllowedRequest, ensureMcpTables } from '@/lib/mcp/store';
 import sanitizeHtml from 'sanitize-html';
 
@@ -11335,7 +11335,7 @@ async function _handleJiraPgApi(
       const deptBreachNames = deptParam
         ? await getDeptBreachNames(enrichedIssues.filter((i: any) => i.sla_breached).map((i: any) => i.id), deptParam).catch(() => new Map<string, string | null>())
         : new Map<string, string | null>();
-      enrichedIssues = enrichedIssues.map((i: any) => {
+      enrichedIssues = await Promise.all(enrichedIssues.map(async (i: any) => {
         if (!i.sla_breached) return i;
         if (deptParam && deptBreachNames.has(i.id)) {
           return { ...i, sla_breached_by: deptBreachNames.get(i.id) ?? null, sla_breached_dept: deptParam };
@@ -11347,8 +11347,41 @@ async function _handleJiraPgApi(
           const name = snap ? `${snap.firstName || ''} ${snap.lastName || ''}`.trim() || snap.email || null : null;
           return { ...i, sla_breached_by: name, sla_breached_dept: deptParam };
         }
+        // Sanity tickets (and their bug subtasks) never populate
+        // current_department/dept_assignees -- they run on sanity_sla's own
+        // clocks instead (see computeSanitySlaInstances), so defaulting to
+        // "whoever currently holds it" here is simply wrong, not just a
+        // simplification: it can credit/blame whoever did the final Resolve
+        // click for a breach that was either (a) the ticket-wide "Any queue"
+        // Overall clock, which isn't anyone's fault, or (b) a specific
+        // QA/Dev/Infra/Migration clock that actually ran out under a
+        // DIFFERENT, earlier holder entirely. Confirmed for real on
+        // CF-35988: unscoped view showed "Breached — Migration (Ganesh K)"
+        // (whoever resolved it) when the real breach was QA's own clock,
+        // under Asma Karim, exactly as the ticket detail page's own
+        // per-instance attribution already correctly shows.
+        if (isSanityCategory(i.ticketCategory)) {
+          try {
+            const isResolvedForSanity = i.status?.category === 'done' || !!i.resolvedAt;
+            const instances = await computeSanitySlaInstances(i, isResolvedForSanity);
+            const specific = (instances || []).find((x: any) => {
+              if (!x.isBreached) return false;
+              const badge = String(x.sanityBadge || '').trim().toLowerCase();
+              return !!badge && badge !== 'any queue';
+            });
+            if (!specific) return { ...i, sla_breached_by: null, sla_breached_dept: null };
+            const dept = String(specific.sanityBadge).trim();
+            const currentName = i.true_assignee
+              ? `${i.true_assignee.firstName || ''} ${i.true_assignee.lastName || ''}`.trim() || i.true_assignee.email || null
+              : null;
+            const byName = await breachHolderName(i.id, new Date(specific.dueTime), currentName);
+            return { ...i, sla_breached_by: byName, sla_breached_dept: dept.charAt(0).toUpperCase() + dept.slice(1) };
+          } catch {
+            return { ...i, sla_breached_by: null, sla_breached_dept: null };
+          }
+        }
         return { ...i, sla_breached_by: i.true_assignee ? `${i.true_assignee.firstName} ${i.true_assignee.lastName}`.trim() || null : null, sla_breached_dept: i.current_department || null };
-      });
+      }));
     } catch { /* attribution is best-effort — never block the list on it */ }
 
     if (includeTimeSpentParam && enrichedIssues.length) {
