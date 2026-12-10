@@ -18,6 +18,7 @@ export default function CommentReactions({
   members?: any[];
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [hoveredEmoji, setHoveredEmoji] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   const nameById = new Map(
@@ -41,19 +42,33 @@ export default function CommentReactions({
       {entries.map(([emoji, users]) => {
         const mine = !!currentUserId && users.includes(currentUserId);
         const names = users.map((uid) => nameById.get(uid) || (uid === currentUserId ? 'You' : 'Unknown user'));
-        const tooltip = names.join(', ') + (mine ? ' · Click to remove your reaction' : '');
         return (
-          <button
+          <div
             key={emoji}
-            onClick={(e) => { e.stopPropagation(); onToggle(emoji); }}
-            title={tooltip}
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[13px] border transition-colors ${
-              mine ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
-            }`}
+            className="relative"
+            onMouseEnter={() => setHoveredEmoji(emoji)}
+            onMouseLeave={() => setHoveredEmoji(null)}
           >
-            <span className="text-[15px] leading-none">{emoji}</span>
-            <span className="font-medium">{users.length}</span>
-          </button>
+            <button
+              onClick={(e) => { e.stopPropagation(); onToggle(emoji); }}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[13px] border transition-colors ${
+                mine ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
+              }`}
+            >
+              <span className="text-[15px] leading-none">{emoji}</span>
+              <span className="font-medium">{users.length}</span>
+            </button>
+            {/* Custom hover card instead of the native `title` tooltip -- the
+                browser's own version is unstyled, slow to appear, and clips
+                long name lists with no wrapping. */}
+            {hoveredEmoji === emoji && (
+              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 max-w-[220px] whitespace-normal text-center bg-gray-900 text-white text-[11.5px] leading-snug px-2.5 py-1.5 rounded-md shadow-lg pointer-events-none">
+                <div className="font-medium">{names.join(', ')}</div>
+                {mine && <div className="text-gray-300 text-[10px] mt-0.5">Click to remove your reaction</div>}
+                <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
+              </div>
+            )}
+          </div>
         );
       })}
       {/* "+😊" hover trigger, matching Jira's own comment action row */}
