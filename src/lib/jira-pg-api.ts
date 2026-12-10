@@ -1886,6 +1886,9 @@ const WORKLOG_DIGEST_LAST_SENT_KEY = 'worklog_digest_last_sent_date';
 // Send time, IST. Checked every 15 minutes from instrumentation.ts, so the
 // mail lands between 09:00 and 09:15.
 const WORKLOG_DIGEST_SEND_HOUR_IST = 9;
+// Ticket worklog window, IST: from this hour on the day to this hour the next morning.
+const WORKLOG_DIGEST_TICKET_START_HOUR_IST = 13;
+const WORKLOG_DIGEST_TICKET_END_HOUR_IST = 8; // night shift ends at 6 AM; 2 hours' grace to log
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
 const istDateString = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
@@ -1944,6 +1947,12 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
 
   const start = new Date(`${date}T00:00:00+05:30`);
   const end = new Date(start.getTime() + 24 * 3600_000);
+  // Ticket worklogs follow the shifts (1 PM-10 PM and 9 PM-6 AM IST):
+  // 1:00 PM on the day to 8:00 AM the next morning, so night-shift time
+  // logged after midnight (up to 2 hours after the shift ends) counts
+  // toward the day the shift started.
+  const ticketStart = new Date(`${date}T${String(WORKLOG_DIGEST_TICKET_START_HOUR_IST).padStart(2, '0')}:00:00+05:30`);
+  const ticketEnd = new Date(start.getTime() + (24 + WORKLOG_DIGEST_TICKET_END_HOUR_IST) * 3600_000);
   const [ticketRows, activityRows] = await Promise.all([
     pool.query(
       `SELECT wl."authorId", wl."authorName", wl."authorEmail", wl."timeSpentMinutes", wl.description, wl.department,
@@ -1951,7 +1960,7 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
        FROM issue_worklogs wl JOIN issues iss ON iss.id = wl."issueId"
        WHERE wl."workDate" >= $1 AND wl."workDate" < $2
        ORDER BY wl."authorName", wl."workDate"`,
-      [start, end]
+      [ticketStart, ticketEnd]
     ),
     pool.query(
       `SELECT "userId" AS "authorId", "authorName", "authorEmail", "timeSpentMinutes", description, "activityType", "customReason", queue
@@ -2007,6 +2016,9 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   for (const r of activityRows.rows) tally(r, 'activityMin');
 
   const dayLabel = new Date(`${date}T12:00:00+05:30`).toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const shortDay = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const hourLabel = (h: number) => `${h % 12 || 12}:00 ${h < 12 ? 'AM' : 'PM'}`;
+  const ticketWindowLabel = `${hourLabel(WORKLOG_DIGEST_TICKET_START_HOUR_IST)} ${shortDay(ticketStart)} – ${hourLabel(WORKLOG_DIGEST_TICKET_END_HOUR_IST)} ${shortDay(ticketEnd)} IST`;
   const td = 'padding:6px 10px;border:1px solid #DFE1E6;font-size:13px';
   const th = 'padding:7px 10px;border:1px solid #DFE1E6;font-size:12px;text-align:left;background:#F4F5F7;color:#42526E';
   const num = 'text-align:right;white-space:nowrap';
@@ -2068,7 +2080,7 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     <p style="color:#5E6C84;font-size:13px;margin:0">${logged} of ${count} people logged time · ${fmtMinutes(tTotal)} in total (${fmtMinutes(tTicket)} on tickets, ${fmtMinutes(tTask)} on tasks).</p>
 
     <h3 style="margin:24px 0 4px;font-size:16px">1. Summary</h3>
-    <p style="color:#5E6C84;font-size:12px;margin:0 0 8px">Ticket worklog: time logged on tickets. Task worklog: time logged for work outside tickets.</p>
+    <p style="color:#5E6C84;font-size:12px;margin:0 0 8px">Ticket worklog: time logged on tickets from ${escHtml(ticketWindowLabel)}. Task worklog: time logged for work outside tickets on ${escHtml(dayLabel)}.</p>
     <table style="border-collapse:collapse;width:100%;max-width:760px">
       <tr><th style="${th}">Name</th><th style="${th}">Role</th><th style="${th};${num}">Ticket worklog</th><th style="${th};${num}">Task worklog</th><th style="${th};${num}">Total</th></tr>
       ${summaryBody}
