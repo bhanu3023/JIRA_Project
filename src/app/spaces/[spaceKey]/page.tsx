@@ -3570,6 +3570,7 @@ function SpaceDetailContent() {
                                           currentUserId={user?.id}
                                           onToggle={(emoji) => handleToggleReaction(issue.key, c.id, emoji)}
                                           className="mt-0.5"
+                                          members={members}
                                         />
                                         {/* Jira-style reply -- no real threading here either, same
                                             @mention convention as the main ticket page's own Reply. */}

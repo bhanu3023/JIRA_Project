@@ -3342,6 +3342,7 @@ export default function IssueDetailPage() {
                             currentUserId={user?.id}
                             onToggle={(emoji) => handleToggleReaction(comment.id, emoji)}
                             className="mt-1"
+                            members={allMembers}
                           />
                           {/* Reply · Edit · Delete actions — show on hover */}
                           <div className="flex gap-3 mt-1">

@@ -6,15 +6,26 @@ import { useState, useRef, useEffect } from 'react';
 const QUICK_EMOJIS = ['👍', '👏', '🔥', '❤️', '😯', '🤔'];
 
 export default function CommentReactions({
-  reactions, currentUserId, onToggle, className = '',
+  reactions, currentUserId, onToggle, className = '', members = [],
 }: {
   reactions: Record<string, string[]> | null | undefined;
   currentUserId?: string | null;
   onToggle: (emoji: string) => void;
   className?: string;
+  // Reactions only ever store reactor user IDs ({"👍": ["userId1", ...]}), so
+  // resolving those to a hover list of names needs the space's member list --
+  // same objects the Assignee/Reporter pickers already load.
+  members?: any[];
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  const nameById = new Map(
+    members.map((m: any) => {
+      const u = m.user || m;
+      return [u.id, `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email || 'Unknown user'];
+    })
+  );
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -29,11 +40,13 @@ export default function CommentReactions({
     <div ref={ref} className={`relative flex items-center gap-1 flex-wrap ${className}`}>
       {entries.map(([emoji, users]) => {
         const mine = !!currentUserId && users.includes(currentUserId);
+        const names = users.map((uid) => (uid === currentUserId ? 'You' : nameById.get(uid)) || 'Unknown user');
+        const tooltip = names.join(', ') + (mine ? ' · Click to remove your reaction' : '');
         return (
           <button
             key={emoji}
             onClick={(e) => { e.stopPropagation(); onToggle(emoji); }}
-            title={mine ? 'Remove your reaction' : 'React'}
+            title={tooltip}
             className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[13px] border transition-colors ${
               mine ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
             }`}
