@@ -40,7 +40,7 @@ export default function CommentReactions({
     <div ref={ref} className={`relative flex items-center gap-1 flex-wrap ${className}`}>
       {entries.map(([emoji, users]) => {
         const mine = !!currentUserId && users.includes(currentUserId);
-        const names = users.map((uid) => (uid === currentUserId ? 'You' : nameById.get(uid)) || 'Unknown user');
+        const names = users.map((uid) => nameById.get(uid) || (uid === currentUserId ? 'You' : 'Unknown user'));
         const tooltip = names.join(', ') + (mine ? ' · Click to remove your reaction' : '');
         return (
           <button
