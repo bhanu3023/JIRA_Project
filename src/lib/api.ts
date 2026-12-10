@@ -495,7 +495,10 @@ class ApiClient {
   withdrawKbArticle(id: string) {
     return this.request<KbArticle>(`/kb/articles/${encodeURIComponent(id)}/withdraw`, { method: 'POST' });
   }
-  listKbArticles(kind: KbKind, scope: 'all' | 'mine' | 'drafts' | 'approvals' = 'all', q?: string) {
+  qaReviewKbArticle(id: string, decision: 'verified' | 'rejected', note?: string) {
+    return this.request<KbArticle>(`/kb/articles/${encodeURIComponent(id)}/qa-review`, { method: 'POST', body: JSON.stringify({ decision, note }) });
+  }
+  listKbArticles(kind: KbKind, scope: 'all' | 'mine' | 'drafts' | 'approvals' | 'verified' | 'rejected' = 'all', q?: string) {
     const params = new URLSearchParams({ kind, scope });
     if (q) params.set('q', q);
     return this.request<KbArticle[]>(`/kb/articles?${params}`);
@@ -737,12 +740,18 @@ export type KbArticle = {
   submittedAt: string | null;
   reviewNote: string | null;   // on a draft whose approval was refused
   reviewedByName: string | null;
+  // QA verification of a published article (shown to the author, admins and QA).
+  qaStatus: 'verified' | 'rejected' | null;
+  qaNote: string | null;       // reason given for a rejection
+  qaReviewedByName: string | null;
+  qaReviewedAt: string | null;
   canManage: boolean;
   canApprove: boolean;
+  canVerify?: boolean;         // single-article responses: viewer is QA/admin
 };
 // How publishing works for the signed-in user.
-// `approvers` empty = any admin approves.
-export type KbMe = { publishesDirectly: boolean; approvers: { id: string; name: string }[]; reviews: boolean };
+// `approvers` empty = any admin approves. `verifies` = QA or admin.
+export type KbMe = { publishesDirectly: boolean; approvers: { id: string; name: string }[]; reviews: boolean; verifies?: boolean };
 export type KbFile = { id: string; filename: string; mime: string | null; size: number; createdAt: string };
 export type KbQuestion = {
   id: string;

@@ -9,7 +9,7 @@ import RichTextEditor from '@/components/ui/RichTextEditor';
 import { KbDocumentEditor, KbDocumentList, FileIcon, downloadFile } from '@/components/kb/KbDocuments';
 import { KbFileViewer, viewKindOf } from '@/components/kb/KbFileViewer';
 import { KbQuestions } from '@/components/kb/KbQuestions';
-import { BookOpen, Plus, Search, Globe, Users, ArrowLeft, Pencil, Trash2, ShieldCheck, X, FileText, Paperclip, MessageCircleQuestion, Maximize2, Minimize2, Download, Megaphone, Clock, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
+import { BookOpen, Plus, Search, Globe, Users, ArrowLeft, Pencil, Trash2, ShieldCheck, X, FileText, Paperclip, MessageCircleQuestion, Maximize2, Minimize2, Download, Megaphone, Clock, CheckCircle2, AlertCircle, Calendar, BadgeCheck, XCircle } from 'lucide-react';
 
 // True when the editor HTML has something a reader would see (text or an image).
 function hasBodyContent(html: string) {
@@ -41,20 +41,37 @@ function KindIcon({ kind, size }: { kind: KbKind; size: number }) {
 function useKbMe() {
   const [me, setMe] = useState<KbMe | null>(null);
   useEffect(() => {
-    api.getKbMe().then(setMe).catch(() => setMe({ publishesDirectly: false, approvers: [], reviews: false }));
+    api.getKbMe().then(setMe).catch(() => setMe({ publishesDirectly: false, approvers: [], reviews: false, verifies: false }));
   }, []);
   return me;
 }
 
-type Scope = 'all' | 'mine' | 'drafts' | 'approvals';
-function scopesFor(kind: KbKind, reviews: boolean): { id: Scope; label: string }[] {
+type Scope = 'all' | 'mine' | 'drafts' | 'approvals' | 'verified' | 'rejected';
+// The "QA verification" tab holds two lists, Verified and Rejected.
+const QA_SCOPES: { id: Scope; label: string }[] = [
+  { id: 'verified', label: 'Verified' },
+  { id: 'rejected', label: 'Rejected' },
+];
+const isQaScope = (s: Scope) => s === 'verified' || s === 'rejected';
+function scopesFor(kind: KbKind, reviews: boolean, verifies: boolean): { id: Scope; label: string }[] {
   const { many } = KINDS[kind];
   return [
     { id: 'all', label: `All ${many}` },
     { id: 'mine', label: `My ${many}` },
     { id: 'drafts', label: 'Drafts' },
     ...(reviews ? [{ id: 'approvals' as Scope, label: 'Awaiting my approval' }] : []),
+    ...(verifies ? [{ id: 'verified' as Scope, label: 'QA verification' }] : []),
   ];
+}
+
+function QaBadge({ article }: { article: KbArticle }) {
+  if (article.qaStatus === 'verified') {
+    return <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"><BadgeCheck size={11} /> QA verified</span>;
+  }
+  if (article.qaStatus === 'rejected') {
+    return <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700"><XCircle size={11} /> QA rejected</span>;
+  }
+  return null;
 }
 
 function formatDate(d: string | null | undefined) {
@@ -292,12 +309,15 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
       </div>
       <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white px-8">
         <div className="flex gap-1">
-          {scopesFor(kind, !!me?.reviews).map((s) => (
-            <button key={s.id} onClick={() => setScope(s.id)}
-              className={`border-b-2 px-4 py-3 text-[13px] transition-colors ${scope === s.id ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
-              {s.label}
-            </button>
-          ))}
+          {scopesFor(kind, !!me?.reviews, !!me?.verifies).map((s) => {
+            const active = scope === s.id || (s.id === 'verified' && isQaScope(scope));
+            return (
+              <button key={s.id} onClick={() => { if (!active) setScope(s.id); }}
+                className={`border-b-2 px-4 py-3 text-[13px] transition-colors ${active ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                {s.label}
+              </button>
+            );
+          })}
         </div>
         <div className="relative my-2 w-full max-w-xs">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -309,6 +329,19 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
           />
         </div>
       </div>
+      {isQaScope(scope) && (
+        <div className="flex flex-shrink-0 items-center gap-1 border-b border-gray-200 bg-white px-8 py-2">
+          {QA_SCOPES.map((s) => (
+            <button key={s.id} onClick={() => setScope(s.id)}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${scope === s.id
+                ? s.id === 'verified' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+              {s.id === 'verified' ? <BadgeCheck size={13} /> : <XCircle size={13} />} {s.label}
+            </button>
+          ))}
+          <span className="ml-2 text-[12px] text-gray-400">Open any published {one} to verify or reject it.</span>
+        </div>
+      )}
       <div className="flex flex-shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-gray-200 bg-white px-8 py-2.5 text-[13px]">
         <label className="flex items-center gap-2 text-gray-500">
           <Users size={14} /> Author
@@ -347,11 +380,11 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white py-16 text-center">
             <FileText size={28} className="mb-2 text-gray-300" />
             <p className="text-[14px] font-medium text-gray-700">
-              {articles.length > 0 && filtersActive ? `No ${many} match these filters` : debounced ? `No ${many} match your search` : scope === 'drafts' ? 'No drafts' : scope === 'approvals' ? 'Nothing is waiting for your approval' : `No ${many} yet`}
+              {articles.length > 0 && filtersActive ? `No ${many} match these filters` : debounced ? `No ${many} match your search` : scope === 'drafts' ? 'No drafts' : scope === 'approvals' ? 'Nothing is waiting for your approval' : scope === 'verified' ? `No verified ${many} yet` : scope === 'rejected' ? `No rejected ${many}` : `No ${many} yet`}
             </p>
             {articles.length > 0 && filtersActive ? (
               <button onClick={clearFilters} className="mt-2 text-[13px] font-medium text-blue-600 hover:underline">Clear filters</button>
-            ) : !debounced && scope !== 'approvals' && (
+            ) : !debounced && scope !== 'approvals' && !isQaScope(scope) && (
               <p className="mt-1 text-[13px] text-gray-500">
                 {kind === 'release' ? 'Let everyone know what shipped: write the first release note.' : 'Share what you know: write the first article.'}
               </p>
@@ -364,9 +397,15 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
                 className="rounded-xl border border-gray-200 bg-white px-5 py-4 text-left transition-shadow hover:border-blue-300 hover:shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-[15px] font-semibold text-gray-800">{a.title}</h3>
-                  <VisibilityBadge article={a} />
+                  <span className="flex flex-wrap items-center gap-1.5"><QaBadge article={a} /><VisibilityBadge article={a} /></span>
                 </div>
                 {a.excerpt && <p className="mt-1.5 line-clamp-2 text-[13px] text-gray-600">{a.excerpt}</p>}
+                {isQaScope(scope) && a.qaReviewedByName && (
+                  <p className={`mt-1.5 text-[12px] ${a.qaStatus === 'rejected' ? 'text-red-700' : 'text-emerald-700'}`}>
+                    {a.qaStatus === 'rejected' ? 'Rejected' : 'Verified'} by {a.qaReviewedByName} on {formatDate(a.qaReviewedAt)}
+                    {a.qaStatus === 'rejected' && a.qaNote ? <span className="text-gray-600"> — {a.qaNote}</span> : null}
+                  </p>
+                )}
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-gray-400">
                   <span>{a.authorName || 'Unknown'} · {a.status === 'pending' ? `Submitted ${formatDate(a.submittedAt)}${a.approverName ? ` · Waiting on ${a.approverName}` : ''}` : a.status === 'draft' ? `Edited ${formatDate(a.updatedAt)}` : `Published ${formatDate(a.publishedAt)}`}</span>
                   {a.fileCount > 0 && <span className="flex items-center gap-1"><Paperclip size={12} /> {a.fileCount} document{a.fileCount === 1 ? '' : 's'}</span>}
@@ -449,6 +488,8 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
   const [reviewBusy, setReviewBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [rejectNote, setRejectNote] = useState('');
+  const [qaRejecting, setQaRejecting] = useState(false);
+  const [qaNote, setQaNote] = useState('');
 
   const isWide = useIsWide();
   const [openFileId, setOpenFileId] = useState<string | null>(null);
@@ -574,9 +615,11 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
     setError(null);
     try {
       const updated = await call();
-      setArticle((prev) => ({ ...updated, files: prev?.files }));
+      setArticle((prev) => ({ ...updated, files: prev?.files, canVerify: updated.canVerify ?? prev?.canVerify }));
       setRejecting(false);
       setRejectNote('');
+      setQaRejecting(false);
+      setQaNote('');
     } catch (e: any) {
       setError(e?.message || 'Something went wrong');
     }
@@ -717,6 +760,63 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
           </span>
         </div>
       )}
+      {/* QA verification of a published article */}
+      {article && published && article.canVerify && !focusMode && (
+        <div className={`flex-shrink-0 border-b px-4 py-2.5 ${article.qaStatus === 'verified' ? 'border-emerald-200 bg-emerald-50' : article.qaStatus === 'rejected' ? 'border-red-200 bg-red-50' : 'border-sky-200 bg-sky-50'}`}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            {article.qaStatus === 'verified' ? <BadgeCheck size={15} className="flex-shrink-0 text-emerald-600" />
+              : article.qaStatus === 'rejected' ? <XCircle size={15} className="flex-shrink-0 text-red-600" />
+              : <ShieldCheck size={15} className="flex-shrink-0 text-sky-600" />}
+            <p className="min-w-0 flex-1 text-[13px] text-gray-800">
+              {article.qaStatus
+                ? <><b>{article.qaStatus === 'verified' ? 'Verified' : 'Rejected'}</b> by {article.qaReviewedByName || 'QA'}{article.qaReviewedAt ? ` on ${formatDate(article.qaReviewedAt)}` : ''}{article.qaStatus === 'rejected' && article.qaNote ? <> — <span className="whitespace-pre-wrap">{article.qaNote}</span></> : ''}</>
+                : <>QA check: this {KINDS[kind].one} hasn’t been verified yet.</>}
+            </p>
+            {!qaRejecting && (
+              <div className="flex flex-shrink-0 gap-2">
+                {article.qaStatus !== 'rejected' && (
+                  <button onClick={() => setQaRejecting(true)} disabled={reviewBusy} className="flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-[13px] text-red-700 hover:bg-red-50 disabled:opacity-50">
+                    <XCircle size={14} /> Reject
+                  </button>
+                )}
+                {article.qaStatus !== 'verified' && (
+                  <button onClick={() => review(() => api.qaReviewKbArticle(article.id, 'verified'))} disabled={reviewBusy} className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+                    <BadgeCheck size={14} /> {reviewBusy ? 'Saving…' : 'Verify'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          {qaRejecting && (
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+              <textarea
+                autoFocus
+                value={qaNote}
+                onChange={(e) => setQaNote(e.target.value)}
+                maxLength={4000}
+                rows={2}
+                placeholder="Why is it rejected? The author will see this."
+                className="min-w-0 flex-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-red-400"
+              />
+              <div className="flex flex-shrink-0 gap-2">
+                <button onClick={() => { setQaRejecting(false); setQaNote(''); }} className="rounded-lg px-3 py-1.5 text-[13px] text-gray-600 hover:bg-red-100">Cancel</button>
+                <button onClick={() => review(() => api.qaReviewKbArticle(article.id, 'rejected', qaNote))} disabled={reviewBusy || !qaNote.trim()} className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white hover:bg-red-700 disabled:opacity-50">
+                  {reviewBusy ? 'Saving…' : 'Reject'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {/* The author (not QA) sees QA's rejection and the reason */}
+      {article && published && !article.canVerify && article.canManage && article.qaStatus === 'rejected' && !focusMode && (
+        <div className="flex flex-shrink-0 items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-900">
+          <XCircle size={15} className="mt-0.5 flex-shrink-0 text-red-600" />
+          <span className="min-w-0 whitespace-pre-wrap break-words">
+            <b>Rejected by QA{article.qaReviewedByName ? ` (${article.qaReviewedByName})` : ''}:</b> {article.qaNote}
+          </span>
+        </div>
+      )}
       {article && article.status === 'draft' && article.reviewNote && article.canManage && !focusMode && (
         <div className="flex flex-shrink-0 items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-900">
           <AlertCircle size={15} className="mt-0.5 flex-shrink-0 text-red-600" />
@@ -790,6 +890,7 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
                     <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700"><Megaphone size={11} /> Release note</span>
                   )}
                   <VisibilityBadge article={article} />
+                  <QaBadge article={article} />
                 </div>
                 <h1 className="text-2xl font-bold text-gray-900">{article.title}</h1>
                 <p className="mt-1 text-[12.5px] text-gray-500">
@@ -886,7 +987,7 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
           onConfirm={async (access) => {
             const updated = dialog === 'publish' ? await api.publishKbArticle(id, access) : await api.updateKbAccess(id, access);
             // publish/access responses don't carry the file list -- keep the one we have.
-            setArticle((prev) => ({ ...updated, files: prev?.files }));
+            setArticle((prev) => ({ ...updated, files: prev?.files, canVerify: updated.canVerify ?? prev?.canVerify }));
             setDialog(null);
           }}
         />

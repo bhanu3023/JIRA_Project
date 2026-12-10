@@ -25,6 +25,7 @@ import { pgPool as pool } from '@/lib/pg-pool';
 import { db } from '@/lib/db';
 import { mentionedIds, plainMentions } from '@/lib/kb-mentions';
 import { notifyKbApproval, notifyKbArticlePublished } from '@/lib/notification-service';
+import { isQaQueueMember } from '@/lib/test-repo-api';
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_QA_CHARS = 4000;
@@ -105,11 +106,18 @@ export const kbSchemaReady = pool.query(`CREATE TABLE IF NOT EXISTS kb_articles 
   // Home dashboard's Migration Manager section -- none of which were asked
   // for here). See isMigrationManager/hasKbApproveOverride below.
   .then(() => pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS can_approve_kb BOOLEAN DEFAULT FALSE`))
+  // QA verification of published articles: qa_status is NULL (not checked
+  // yet), 'verified' or 'rejected'; qa_note is the reason for a rejection.
+  .then(() => pool.query(`ALTER TABLE kb_articles
+    ADD COLUMN IF NOT EXISTS qa_status TEXT,
+    ADD COLUMN IF NOT EXISTS qa_note TEXT,
+    ADD COLUMN IF NOT EXISTS qa_reviewed_by_name TEXT,
+    ADD COLUMN IF NOT EXISTS qa_reviewed_at TIMESTAMPTZ`))
   .catch((e) => { console.error('[kb] schema setup failed:', e?.message || e); });
 
 // Same row the bell in Header.tsx polls for. KB_* notifications carry the
 // article id in issueKey; Header routes those to /kb instead of /issues.
-type KbNotificationType = 'KB_QUESTION' | 'KB_ANSWER' | 'KB_MENTION' | 'KB_APPROVAL' | 'KB_APPROVED' | 'KB_REJECTED';
+type KbNotificationType = 'KB_QUESTION' | 'KB_ANSWER' | 'KB_MENTION' | 'KB_APPROVAL' | 'KB_APPROVED' | 'KB_REJECTED' | 'KB_QA_VERIFIED' | 'KB_QA_REJECTED';
 
 async function notify(userId: string, type: KbNotificationType, title: string, message: string, articleId: string) {
   if (!userId) return;
@@ -270,8 +278,11 @@ function displayNameOf(user: any): string {
   return user.displayName || full || user.email || 'Unknown';
 }
 
-function formatArticle(row: any, teams: Map<string, Team>, canManage: boolean, includeBody: boolean, canApprove = false) {
+// showQa: whether the viewer sees the QA verification result (the author,
+// admins and QA see it; other readers don't).
+function formatArticle(row: any, teams: Map<string, Team>, canManage: boolean, includeBody: boolean, canApprove = false, showQa = canManage) {
   const teamKeys: string[] = row.teams || [];
+  const qaVisible = showQa && row.status === 'published';
   return {
     id: row.id,
     kind: parseKind(row.kind),
@@ -295,6 +306,10 @@ function formatArticle(row: any, teams: Map<string, Team>, canManage: boolean, i
     submittedAt: row.status === 'pending' ? row.submitted_at : null,
     reviewNote: row.status === 'draft' ? row.review_note || null : null,
     reviewedByName: row.status === 'draft' && row.review_note ? row.reviewed_by_name || null : null,
+    qaStatus: qaVisible ? row.qa_status || null : null,
+    qaNote: qaVisible && row.qa_status === 'rejected' ? row.qa_note || null : null,
+    qaReviewedByName: qaVisible && row.qa_status ? row.qa_reviewed_by_name || null : null,
+    qaReviewedAt: qaVisible && row.qa_status ? row.qa_reviewed_at : null,
     canManage,
     canApprove,
   };
@@ -485,9 +500,14 @@ export async function handleKbApi(
   const canApprove = (row: any) =>
     row.status === 'pending' && row.author_id !== userId &&
     (isAdmin || hasBlanketKbApproval || (row.approver_ids || []).includes(userId));
+  // QA verification of published articles: admins, the QA Engineer role, and
+  // members of the QA queue (the same rule as the Test Repository).
+  const isQa = isAdmin || currentUser?.role === 'qa_engineer' || await isQaQueueMember(userId);
   const canRead = (row: any, myTeams: string[]) =>
     canManage(row) ||
     canApprove(row) ||
+    // QA verifies every published article, whoever it was published to.
+    (isQa && row.status === 'published') ||
     (row.status === 'published' &&
       (row.visibility === 'org' || (row.teams || []).some((t: string) => myTeams.includes(t))));
 
@@ -501,6 +521,7 @@ export async function handleKbApi(
       publishesDirectly: isAdmin,
       approvers: approvers.map((a) => ({ id: a.id, name: a.name })),
       reviews: isAdmin || hasBlanketKbApproval || reportCount > 0,
+      verifies: isQa,
     });
   }
 
@@ -612,7 +633,11 @@ export async function handleKbApi(
     const p = (v: any) => { params.push(v); return `$${params.length}`; };
     where.push(`a.kind = ${p(parseKind(url.searchParams.get('kind')))}`);
 
-    if (scope === 'approvals') {
+    if (scope === 'verified' || scope === 'rejected') {
+      // QA verification lists: published articles QA has verified / rejected.
+      if (!isQa) return json([]);
+      where.push(`status = 'published' AND qa_status = ${p(scope)}`);
+    } else if (scope === 'approvals') {
       // Articles waiting on me: as the author's manager, as an admin, or as
       // any migration_manager role user (same blanket access canApprove and
       // kb/me's `reviews` flag already grant them above) -- without this,
@@ -645,7 +670,7 @@ export async function handleKbApi(
       params,
     );
     const teams = await loadTeams();
-    const result = rows.rows.map((r) => formatArticle(r, teams, canManage(r), false, canApprove(r)));
+    const result = rows.rows.map((r) => formatArticle(r, teams, canManage(r), false, canApprove(r), canManage(r) || isQa));
     console.log(`[KB_TIMING] GET kb/articles scope=${scope} kind=${url.searchParams.get('kind')} rows=${result.length} took ${Date.now() - __kbT0}ms`);
     return json(result);
   }
@@ -670,7 +695,7 @@ export async function handleKbApi(
   // kb/articles/:id/files[/:fileId]
   // kb/articles/:id/questions[/:qid[/answer]]
   // kb/articles/:id/people?q=
-  const m = path.match(/^kb\/articles\/([^/]+)(?:\/(publish|access|approve|reject|withdraw|files|questions|people)(?:\/([^/]+)(?:\/(answer))?)?)?$/);
+  const m = path.match(/^kb\/articles\/([^/]+)(?:\/(publish|access|approve|reject|withdraw|qa-review|files|questions|people)(?:\/([^/]+)(?:\/(answer))?)?)?$/);
   if (!m) return json({ error: 'Not found' }, 404);
   const id = m[1];
   const action = m[2] || null;
@@ -692,7 +717,42 @@ export async function handleKbApi(
 
   if (!action && method === 'GET') {
     const files = await pool.query(`SELECT * FROM kb_files WHERE article_id = $1 ORDER BY created_at`, [id]);
-    return json({ ...formatArticle(article, await loadTeams(), manager, true, canApprove(article)), files: files.rows.map(formatFile) });
+    return json({ ...formatArticle(article, await loadTeams(), manager, true, canApprove(article), manager || isQa), files: files.rows.map(formatFile), canVerify: isQa && article.status === 'published' });
+  }
+
+  // POST kb/articles/:id/qa-review {decision: 'verified'|'rejected', note}
+  // -- QA verifies or rejects a published article. The article stays
+  // published either way; it moves to the Verified or Rejected list, and the
+  // author is notified (a rejection carries the reason).
+  if (action === 'qa-review') {
+    if (method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+    if (!isQa) return json({ error: 'Only QA or an admin can verify articles' }, 403);
+    if (article.status !== 'published') return json({ error: 'Only published articles can be verified' }, 409);
+    const body: any = await req.json().catch(() => ({}));
+    const decision = body.decision === 'verified' || body.decision === 'rejected' ? body.decision : null;
+    if (!decision) return json({ error: 'decision must be verified or rejected' }, 400);
+    const note = String(body.note || '').trim();
+    if (decision === 'rejected' && !note) return json({ error: 'Tell the author why it was rejected' }, 400);
+    if (note.length > MAX_QA_CHARS) return json({ error: `Notes are limited to ${MAX_QA_CHARS} characters` }, 400);
+    const reviewerName = displayNameOf(currentUser);
+    const row = await pool.query(
+      `UPDATE kb_articles SET qa_status = $2, qa_note = $3, qa_reviewed_by_name = $4, qa_reviewed_at = NOW()
+       WHERE id = $1 AND status = 'published' RETURNING *`,
+      [id, decision, decision === 'rejected' ? note : null, reviewerName],
+    );
+    const updated = row.rows[0];
+    if (!updated) return json({ error: 'This article is no longer published' }, 409);
+    const kindLabel = updated.kind === 'release' ? 'release note' : 'article';
+    if (updated.author_id !== userId) {
+      await notify(
+        updated.author_id,
+        decision === 'verified' ? 'KB_QA_VERIFIED' : 'KB_QA_REJECTED',
+        `${reviewerName} ${decision === 'verified' ? 'verified' : 'rejected'} your ${kindLabel} "${clip(updated.title, 80)}"`,
+        decision === 'verified' ? 'QA checked it and marked it as verified.' : clip(note, 140),
+        id,
+      );
+    }
+    return json({ ...formatArticle({ ...article, ...updated }, await loadTeams(), manager, true, false, true), canVerify: true });
   }
 
   // ── Approval ─────────────────────────────────────────────────────────────
