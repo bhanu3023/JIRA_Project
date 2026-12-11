@@ -1,15 +1,22 @@
 'use client';
 
-// Santa with his gift bag, standing in the bottom-right corner during the
-// festive season. Click him and he walks across the screen and back, saying
-// "Ho ho ho!". The small x hides him for the rest of the season (saved in
-// this browser). Pure SVG + CSS, no image assets.
-import { useEffect, useState } from 'react';
+// Santa in his sleigh, pulled by two reindeer, flying back and forth along
+// the bottom of the screen during the festive season and dropping presents
+// from the back of the sleigh as he goes. Drag the sleigh anywhere: once
+// let go, it rests a moment, glides back down to the bottom and carries on.
+// The small x (on hover) hides it for the rest of the season, saved in this
+// browser. Pure SVG + CSS, no image assets.
+import { useEffect, useRef, useState } from 'react';
 import { isChristmasSeason } from '@/components/layout/christmas-season';
 
 const HIDE_KEY = 'santa_hidden_season';
-const SPEED_PX_PER_S = 120;
-const SANTA_WIDTH = 96;
+const W = 210;            // sleigh + reindeer, on screen
+const H = 80;
+const GROUND = 44;        // how high above the bottom edge it flies
+const SPEED = 70;         // px per second
+const GIFT_EVERY_MS = 700;
+const REST_MS = 1200;     // pause where it was dropped before flying home
+const GIFT_COLORS: [string, string][] = [['#e53e3e', '#f6c343'], ['#22a06b', '#ffffff'], ['#4a69e2', '#f6c343'], ['#8b5cf6', '#ffffff'], ['#f97316', '#22a06b'], ['#ec4899', '#ffffff']];
 
 // The season a date belongs to, e.g. "2026" for Dec 2026 - 6 Jan 2027.
 function seasonKey(now = new Date()) {
@@ -17,88 +24,122 @@ function seasonKey(now = new Date()) {
 }
 
 const CSS = `
-.santa-svg .santa-leg, .santa-svg .santa-arm { transform-box: view-box; }
-.santa-walking .santa-leg-front { animation: santa-step 0.45s ease-in-out infinite alternate; }
-.santa-walking .santa-leg-back  { animation: santa-step 0.45s ease-in-out infinite alternate-reverse; }
-.santa-walking .santa-arm       { animation: santa-step 0.45s ease-in-out infinite alternate-reverse; }
-.santa-walking .santa-body      { animation: santa-bob 0.225s ease-in-out infinite alternate; }
-.santa-idle .santa-body         { animation: santa-breathe 2.4s ease-in-out infinite; }
-@keyframes santa-step   { from { transform: rotate(-24deg); } to { transform: rotate(24deg); } }
-@keyframes santa-bob    { from { transform: translateY(0); } to { transform: translateY(-3px); } }
-@keyframes santa-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
-@keyframes santa-pop    { from { opacity: 0; transform: translateY(4px) scale(0.9); } to { opacity: 1; transform: none; } }
+.sleigh-svg .rd-leg { transform-box: view-box; }
+.sleigh-moving .rd-leg-a { animation: rd-gallop 0.36s ease-in-out infinite alternate; }
+.sleigh-moving .rd-leg-b { animation: rd-gallop 0.36s ease-in-out infinite alternate-reverse; }
+.sleigh-moving .rd-body  { animation: rd-bob 0.18s ease-in-out infinite alternate; }
+@keyframes rd-gallop { from { transform: rotate(-28deg); } to { transform: rotate(28deg); } }
+@keyframes rd-bob { from { transform: translateY(0); } to { transform: translateY(-2px); } }
+@keyframes santa-gift-fall {
+  0%   { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  80%  { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; }
+}
+@keyframes santa-pop { from { opacity: 0; transform: translate(-50%, 4px) scale(0.9); } to { opacity: 1; transform: translate(-50%, 0); } }
 @media (prefers-reduced-motion: reduce) {
-  .santa-walking .santa-leg, .santa-walking .santa-arm, .santa-walking .santa-body, .santa-idle .santa-body { animation: none; }
+  .sleigh-moving .rd-leg, .sleigh-moving .rd-body { animation: none; }
 }
 `;
 
-function SantaSvg() {
+// One reindeer, its body starting at x = ox. `nose` sets the nose colour.
+function Reindeer({ ox, nose }: { ox: number; nose: string }) {
+  const leg = (x: number, cls: string) => (
+    <g className={`rd-leg ${cls}`} style={{ transformOrigin: `${ox + x}px 54px` }}>
+      <path d={`M${ox + x} 54 L${ox + x} 70`} stroke="#7a4a22" strokeWidth="3.2" strokeLinecap="round" />
+      <path d={`M${ox + x - 1.5} 70 h3.5`} stroke="#2b1a0e" strokeWidth="3" strokeLinecap="round" />
+    </g>
+  );
   return (
-    <svg className="santa-svg" viewBox="0 0 110 130" width={SANTA_WIDTH} height={113} aria-hidden="true">
-      {/* soft shadow */}
-      <ellipse cx="52" cy="124" rx="34" ry="4" fill="rgba(0,0,0,0.15)" />
-      <g className="santa-body">
-        {/* gift bag over his shoulder, with presents peeking out */}
-        <rect x="66" y="20" width="16" height="15" rx="2" fill="#22a06b" />
-        <rect x="72.5" y="20" width="3" height="15" fill="#f6c343" />
-        <rect x="80" y="25" width="15" height="12" rx="2" fill="#e53e3e" />
-        <rect x="86" y="25" width="3" height="12" fill="#ffffff" />
-        <path d="M62 38 Q56 70 70 86 Q86 96 101 83 Q110 62 99 38 Z" fill="#a16207" />
-        <path d="M66 52 Q72 70 74 84" stroke="#854d0e" strokeWidth="2" fill="none" opacity="0.6" />
-        <path d="M63 38 Q80 31 99 38" stroke="#713f12" strokeWidth="4" fill="none" strokeLinecap="round" />
+    <g className="rd-body">
+      {leg(10, 'rd-leg-a')}
+      {leg(15, 'rd-leg-b')}
+      {leg(30, 'rd-leg-b')}
+      {leg(35, 'rd-leg-a')}
+      {/* tail */}
+      <ellipse cx={ox + 3} cy="45" rx="3" ry="2.2" fill="#ffffff" />
+      {/* body and harness */}
+      <ellipse cx={ox + 22} cy="48" rx="19" ry="9" fill="#a0672f" />
+      <path d={`M${ox + 18} 40 Q${ox + 20} 48 ${ox + 18} 57`} stroke="#c81e1e" strokeWidth="3.5" fill="none" />
+      <circle cx={ox + 19} cy="52" r="1.8" fill="#f6c343" />
+      {/* neck and head */}
+      <path d={`M${ox + 34} 44 Q${ox + 38} 34 ${ox + 42} 30 L${ox + 47} 34 Q${ox + 43} 42 ${ox + 40} 50 Z`} fill="#a0672f" />
+      <ellipse cx={ox + 47} cy="30" rx="7.5" ry="5.5" fill="#a0672f" />
+      <ellipse cx={ox + 50} cy="32" rx="4.5" ry="3.2" fill="#c08a52" />
+      <path d={`M${ox + 42} 26 l-4 -3 l1 4 z`} fill="#7a4a22" />
+      {/* antlers */}
+      <path d={`M${ox + 44} 25 L${ox + 41} 15 M${ox + 42} 19 L${ox + 37} 17 M${ox + 41} 15 L${ox + 44} 11 M${ox + 47} 25 L${ox + 49} 15 M${ox + 48.5} 19 L${ox + 53} 16 M${ox + 49} 15 L${ox + 47} 11`}
+        stroke="#6b3f1d" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+      <circle cx={ox + 47} cy="28" r="1.2" fill="#1f2937" />
+      <circle cx={ox + 54.5} cy="31" r="2.4" fill={nose} />
+    </g>
+  );
+}
 
-        {/* legs and boots (pointing left, the way he walks) */}
-        <g className="santa-leg santa-leg-back" style={{ transformOrigin: '49px 92px' }}>
-          <rect x="45" y="90" width="9" height="21" fill="#b91c1c" />
-          <path d="M42 109 h13 v8 h-20 a4 4 0 0 1 4 -8 z" fill="#111827" />
-        </g>
-        <g className="santa-leg santa-leg-front" style={{ transformOrigin: '38px 92px' }}>
-          <rect x="34" y="90" width="9" height="21" fill="#dc2626" />
-          <path d="M31 109 h13 v8 h-20 a4 4 0 0 1 4 -8 z" fill="#1f2937" />
-        </g>
+function SleighSvg() {
+  return (
+    <svg className="sleigh-svg" viewBox="0 0 230 86" width={W} height={H} aria-hidden="true" style={{ overflow: 'visible' }}>
+      {/* reins from Santa's hands to both reindeer */}
+      <path d="M80 44 Q112 38 132 45 Q158 40 186 45" stroke="#7c4a1e" strokeWidth="1.4" fill="none" />
+      <Reindeer ox={124} nose="#2b1a0e" />
+      <Reindeer ox={172} nose="#e0283e" />
 
-        {/* coat */}
-        <ellipse cx="45" cy="71" rx="24" ry="24" fill="#dc2626" />
-        <rect x="22" y="86" width="46" height="7" rx="3.5" fill="#ffffff" />
-        <rect x="21.5" y="69" width="47" height="7" fill="#111827" />
-        <rect x="39" y="68" width="10" height="9" rx="1.5" fill="none" stroke="#f6c343" strokeWidth="2.5" />
+      {/* gift bag in the back of the sleigh, presents peeking out */}
+      <rect x="12" y="14" width="12" height="11" rx="1.5" fill="#22a06b" />
+      <rect x="17" y="14" width="2.5" height="11" fill="#f6c343" />
+      <rect x="23" y="18" width="11" height="9" rx="1.5" fill="#4a69e2" />
+      <rect x="27.5" y="18" width="2.5" height="9" fill="#ffffff" />
+      <path d="M8 46 Q4 26 14 24 Q26 21 38 25 Q44 34 40 46 Z" fill="#a16207" />
+      <path d="M12 25 Q24 20 38 25" stroke="#713f12" strokeWidth="3" fill="none" strokeLinecap="round" />
 
-        {/* arm holding the bag */}
-        <path d="M53 57 Q62 50 66 41" stroke="#dc2626" strokeWidth="9" strokeLinecap="round" fill="none" />
-        <circle cx="66" cy="39.5" r="5" fill="#111827" />
+      {/* Santa, sitting */}
+      <ellipse cx="60" cy="44" rx="15" ry="12" fill="#dc2626" />
+      <path d="M68 42 Q76 42 80 44" stroke="#dc2626" strokeWidth="6" strokeLinecap="round" fill="none" />
+      <circle cx="81" cy="44" r="3.6" fill="#111827" />
+      <circle cx="63" cy="26" r="9.5" fill="#fcd9b6" />
+      <path d="M53 27 Q54 44 64 44 Q73 43 73 29 Q69 34 63 34 Q57 34 53 27 Z" fill="#ffffff" />
+      <path d="M57 31 Q61 28 64.5 31 Q68 28 71 31 Q68 34 64.5 32.5 Q61 34 57 31 Z" fill="#f1f5f9" />
+      <circle cx="66.5" cy="23.5" r="1.2" fill="#1f2937" />
+      <circle cx="69.5" cy="28" r="2" fill="#ef8a8a" />
+      <circle cx="60" cy="27.5" r="1.8" fill="#f9a8a8" opacity="0.8" />
+      <path d="M54 20 C55 9 66 5 72 12 C70 10 60 8 56 14 C52 14 46 16 44 22 L50 22 Z" fill="#dc2626" />
+      <circle cx="44" cy="22.5" r="3.4" fill="#ffffff" />
+      <rect x="52" y="17.5" width="21" height="5.5" rx="2.75" fill="#ffffff" />
 
-        {/* swinging front arm */}
-        <g className="santa-arm" style={{ transformOrigin: '34px 56px' }}>
-          <path d="M34 56 Q26 66 25 76" stroke="#b91c1c" strokeWidth="8" strokeLinecap="round" fill="none" />
-          <circle cx="25" cy="77.5" r="4.5" fill="#111827" />
-        </g>
-
-        {/* head */}
-        <circle cx="40" cy="36" r="13" fill="#fcd9b6" />
-        <path d="M26 37 Q27 61 41 61 Q55 59 54 39 Q48 46 40 46 Q32 46 26 37 Z" fill="#ffffff" />
-        <path d="M30 42 Q35 38 40 42 Q45 38 50 42 Q45 46.5 40 44 Q35 46.5 30 42 Z" fill="#f1f5f9" />
-        <circle cx="31" cy="37.5" r="2.2" fill="#f9a8a8" opacity="0.8" />
-        <circle cx="34" cy="33" r="1.5" fill="#1f2937" />
-        <circle cx="43" cy="33" r="1.5" fill="#1f2937" />
-        <circle cx="38" cy="39" r="2.6" fill="#ef8a8a" />
-
-        {/* hat, its tip falling back over the bag */}
-        <path d="M27 27 C30 11 47 5 58 13 C64 18 67 24 67 30 L58 26 C55 21 52 22 52 27 Z" fill="#dc2626" />
-        <circle cx="67" cy="31" r="4.5" fill="#ffffff" />
-        <rect x="24" y="23.5" width="32" height="7" rx="3.5" fill="#ffffff" />
-      </g>
+      {/* the sleigh itself, with gold trim and runners */}
+      <path d="M4 38 Q2 66 22 70 H100 Q114 70 116 56 Q117 50 112 48 Q104 54 92 54 H46 Q34 54 30 38 Z" fill="#c81e1e" />
+      <path d="M8 62 H108" stroke="#f6c343" strokeWidth="2" />
+      <path d="M4 38 Q2 36 6 34 Q30 32 30 38" fill="#f6c343" />
+      <path d="M28 70 V78 M90 70 V78" stroke="#d4a017" strokeWidth="3" />
+      <path d="M6 78 H104 Q120 78 122 66" stroke="#d4a017" strokeWidth="3.5" fill="none" strokeLinecap="round" />
     </svg>
   );
 }
 
-type Phase = 'idle' | 'out' | 'back';
+function GiftSvg({ box, ribbon }: { box: string; ribbon: string }) {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <rect x="1" y="5" width="14" height="10" rx="1.5" fill={box} />
+      <rect x="0" y="3" width="16" height="3.5" rx="1" fill={box} />
+      <rect x="6.75" y="3" width="2.5" height="12" fill={ribbon} />
+      <path d="M8 3 Q4 -1 3.5 2 Q4 3.5 8 3 Q12 3.5 12.5 2 Q12 -1 8 3 Z" fill={ribbon} />
+    </svg>
+  );
+}
+
+type Mode = 'fly' | 'drag' | 'rest' | 'return';
+type Gift = { id: number; x: number; y: number; dx: number; dy: number; rot: number; colors: [string, string] };
 
 export default function ChristmasSanta() {
   const [visible, setVisible] = useState(false);
-  const [phase, setPhase] = useState<Phase>('idle');
-  const [offset, setOffset] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [facing, setFacing] = useState<1 | -1>(-1);   // 1 = flying right
+  const [dragging, setDragging] = useState(false);
   const [greeting, setGreeting] = useState(false);
+  const [gifts, setGifts] = useState<Gift[]>([]);
+  const sleighRef = useRef<HTMLDivElement>(null);
+  const st = useRef({ x: 0, y: 0, dir: -1 as 1 | -1, mode: 'fly' as Mode, grabDx: 0, grabDy: 0, ready: false });
+  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const giftId = useRef(0);
 
   // Decided after mount: the season and the "hidden" choice are per browser.
   useEffect(() => {
@@ -107,22 +148,99 @@ export default function ChristmasSanta() {
     setVisible(isChristmasSeason() && !hidden);
   }, []);
 
+  // Flight loop: moves the sleigh by writing its transform directly, so the
+  // page doesn't re-render every frame.
+  useEffect(() => {
+    if (!visible) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const s = st.current;
+    const bounds = () => ({ maxX: Math.max(8, window.innerWidth - W - 8), homeY: window.innerHeight - H - GROUND });
+    if (!s.ready) {
+      const { maxX, homeY } = bounds();
+      s.x = maxX; s.y = homeY; s.ready = true;
+    }
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { maxX, homeY } = bounds();
+      if (s.mode === 'fly') {
+        if (reduced) {
+          s.x = maxX; s.y = homeY;
+        } else {
+          s.x += s.dir * SPEED * dt;
+          if (s.x <= 8) { s.x = 8; s.dir = 1; setFacing(1); }
+          else if (s.x >= maxX) { s.x = maxX; s.dir = -1; setFacing(-1); }
+          s.y = homeY + Math.sin(now / 320) * 3;
+        }
+      } else if (s.mode === 'return') {
+        s.x = Math.min(Math.max(s.x, 8), maxX);
+        s.y += (homeY - s.y) * Math.min(1, dt * 3.5);
+        if (Math.abs(homeY - s.y) < 1.5) { s.y = homeY; s.mode = 'fly'; }
+      }
+      if (sleighRef.current) sleighRef.current.style.transform = `translate(${s.x}px, ${s.y}px)`;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+
+    // Presents drop from the back of the sleigh while it flies.
+    const drop = reduced ? null : setInterval(() => {
+      if (s.mode !== 'fly' || document.hidden) return;
+      const rearX = s.dir === 1 ? s.x + 14 : s.x + W - 30;
+      const startY = s.y + 40;
+      const colors = GIFT_COLORS[giftId.current % GIFT_COLORS.length];
+      const gift: Gift = {
+        id: ++giftId.current,
+        x: rearX, y: startY,
+        dx: -s.dir * (10 + Math.random() * 18),
+        dy: Math.max(10, window.innerHeight - 18 - startY),
+        rot: (Math.random() < 0.5 ? -1 : 1) * (120 + Math.random() * 200),
+        colors,
+      };
+      setGifts((g) => [...g.slice(-15), gift]);
+    }, GIFT_EVERY_MS);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      if (drop) clearInterval(drop);
+    };
+  }, [visible]);
+
+  useEffect(() => () => {
+    if (restTimer.current) clearTimeout(restTimer.current);
+    if (greetTimer.current) clearTimeout(greetTimer.current);
+  }, []);
+
   if (!visible) return null;
 
-  const walk = () => {
-    if (phase !== 'idle') return;
-    const distance = Math.max(0, window.innerWidth - SANTA_WIDTH - 40);
-    setDuration(distance / SPEED_PX_PER_S);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const s = st.current;
+    s.mode = 'drag';
+    s.grabDx = e.clientX - s.x;
+    s.grabDy = e.clientY - s.y;
+    if (restTimer.current) clearTimeout(restTimer.current);
+    setDragging(true);
     setGreeting(true);
-    setTimeout(() => setGreeting(false), 2200);
-    setPhase('out');
-    setOffset(-distance);
+    if (greetTimer.current) clearTimeout(greetTimer.current);
+    greetTimer.current = setTimeout(() => setGreeting(false), 1800);
   };
-
-  const onArrive = (e: React.TransitionEvent) => {
-    if (e.target !== e.currentTarget || e.propertyName !== 'transform') return;
-    if (phase === 'out') { setPhase('back'); setOffset(0); }
-    else if (phase === 'back') setPhase('idle');
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = st.current;
+    if (s.mode !== 'drag') return;
+    s.x = Math.min(Math.max(e.clientX - s.grabDx, 0), window.innerWidth - W);
+    s.y = Math.min(Math.max(e.clientY - s.grabDy, 0), window.innerHeight - H);
+    if (sleighRef.current) sleighRef.current.style.transform = `translate(${s.x}px, ${s.y}px)`;
+  };
+  const onPointerUp = () => {
+    const s = st.current;
+    if (s.mode !== 'drag') return;
+    s.mode = 'rest';
+    setDragging(false);
+    restTimer.current = setTimeout(() => { if (st.current.mode === 'rest') st.current.mode = 'return'; }, REST_MS);
   };
 
   const hide = (e: React.MouseEvent) => {
@@ -132,43 +250,59 @@ export default function ChristmasSanta() {
   };
 
   return (
-    <div className="pointer-events-none fixed bottom-2 right-3 z-40 select-none">
+    <>
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
-      <div
-        onTransitionEnd={onArrive}
-        style={{ transform: `translateX(${offset}px)`, transition: `transform ${duration}s linear` }}
-      >
-        <div className="group pointer-events-auto relative">
-          {greeting && (
-            <span
-              className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-2.5 py-1 text-[12px] font-semibold text-red-600 shadow-md ring-1 ring-red-100"
-              style={{ animation: 'santa-pop 0.25s ease-out' }}
-            >
-              Ho ho ho! 🎁
-            </span>
-          )}
-          {phase === 'idle' && (
-            <button
-              onClick={hide}
-              title="Hide Santa for this season"
-              aria-label="Hide Santa"
-              className="absolute -top-1 right-0 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-gray-800/70 text-[12px] leading-none text-white hover:bg-gray-900 group-hover:flex"
-            >
-              ×
-            </button>
-          )}
-          <button
-            onClick={walk}
-            title={phase === 'idle' ? 'Click me!' : undefined}
-            aria-label="Santa — click to make him walk"
-            className={`block cursor-pointer ${phase === 'idle' ? 'santa-idle' : 'santa-walking'}`}
-            // Facing left by default; turned around for the walk home.
-            style={{ transform: phase === 'back' ? 'scaleX(-1)' : undefined }}
+      {gifts.map((g) => (
+        <div
+          key={g.id}
+          className="pointer-events-none fixed left-0 top-0 z-40"
+          style={{ transform: `translate(${g.x}px, ${g.y}px)` }}
+        >
+          <div
+            onAnimationEnd={() => setGifts((list) => list.filter((x) => x.id !== g.id))}
+            style={{
+              animation: 'santa-gift-fall 1.6s cubic-bezier(0.45, 0, 0.9, 0.6) forwards',
+              ['--dx' as any]: `${g.dx}px`, ['--dy' as any]: `${g.dy}px`, ['--rot' as any]: `${g.rot}deg`,
+            }}
           >
-            <SantaSvg />
+            <GiftSvg box={g.colors[0]} ribbon={g.colors[1]} />
+          </div>
+        </div>
+      ))}
+      <div
+        ref={sleighRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        title="Drag me anywhere!"
+        className={`group fixed left-0 top-0 z-40 select-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+        style={{ width: W, height: H, touchAction: 'none' }}
+      >
+        {greeting && (
+          <span
+            className="pointer-events-none absolute -top-7 left-1/2 whitespace-nowrap rounded-full bg-white px-2.5 py-1 text-[12px] font-semibold text-red-600 shadow-md ring-1 ring-red-100"
+            style={{ animation: 'santa-pop 0.25s ease-out forwards', transform: 'translateX(-50%)' }}
+          >
+            Ho ho ho! 🎁
+          </span>
+        )}
+        {!dragging && (
+          <button
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={hide}
+            title="Hide Santa for this season"
+            aria-label="Hide Santa"
+            className="absolute -top-2 left-1/2 z-10 hidden h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full bg-gray-800/70 text-[12px] leading-none text-white hover:bg-gray-900 group-hover:flex"
+          >
+            ×
           </button>
+        )}
+        {/* Drawn facing right; mirrored when flying left. */}
+        <div className="sleigh-moving" style={{ transform: facing === -1 ? 'scaleX(-1)' : undefined }}>
+          <SleighSvg />
         </div>
       </div>
-    </div>
+    </>
   );
 }
