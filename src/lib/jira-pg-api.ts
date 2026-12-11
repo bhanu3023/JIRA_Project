@@ -1320,7 +1320,33 @@ function patchChangesIssue(data: Record<string, unknown>, issue: any): boolean {
     if (Array.isArray(v)) return JSON.stringify(v);
     return String(v);
   };
-  return Object.keys(data).some((k) => norm(data[k]) !== norm(issue[k]));
+  return Object.keys(data).some((k) => {
+    const next = data[k], prev = issue[k];
+    // Rich-text fields (description, RCA, ...): opening the editor and saving
+    // without touching anything can still rewrite the markup (attribute order,
+    // &nbsp;, wrapper tags). Only a change to what a reader sees -- the text,
+    // or an image/link -- counts, so a no-op save doesn't reopen a ticket.
+    if (typeof next === 'string' && typeof prev === 'string' && (next.includes('<') || prev.includes('<'))) {
+      return richTextFingerprint(next) !== richTextFingerprint(prev);
+    }
+    return norm(next) !== norm(prev);
+  });
+}
+
+// What a reader sees in a rich-text value: its text (whitespace collapsed)
+// plus the images and links it contains. Markup-only differences vanish.
+function richTextFingerprint(html: string): string {
+  const media = Array.from(html.matchAll(/\b(?:src|href)\s*=\s*["']([^"']*)["']/gi)).map((m) => m[1]).join('|');
+  const text = html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|tr|td|th|blockquote|pre)>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;|&#160;| /gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/[​﻿]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${text}\u0000${media}`;
 }
 
 // Find previously RESOLVED issues with a similar summary (to detect recurring issues)

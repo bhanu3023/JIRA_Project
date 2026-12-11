@@ -34,6 +34,25 @@ import * as XLSX from 'xlsx';
 // fields.
 const HAS_PENDING_UPLOAD_PLACEHOLDER = /id="up-[a-z0-9]+"|<span[^>]*>Uploading[^<]*<\/span>/i;
 
+// What a reader sees in a description: its text plus its images and links.
+// Opening the editor and saving without touching anything can still change
+// the markup, so Save compares this instead -- an unchanged description is
+// not saved (on a resolved ticket that save used to reopen it). The server
+// applies the same rule (richTextFingerprint in jira-pg-api.ts).
+function visibleContentOf(html: string): string {
+  const media = Array.from(html.matchAll(/\b(?:src|href)\s*=\s*["']([^"']*)["']/gi)).map((m) => m[1]).join('|');
+  const text = html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|tr|td|th|blockquote|pre)>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;|&#160;| /gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/[​﻿]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${text}\u0000${media}`;
+}
+
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const XLS_MIME  = 'application/vnd.ms-excel';
 import {
@@ -2431,7 +2450,10 @@ export default function IssueDetailPage() {
                     // the same way).
                     if (isUploadingDescription) return;
                     if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(editValue)) { alert('An image is still uploading — wait for it to finish before saving.'); return; }
-                    handleUpdate('description', stripMigrationHeaderProtection(editValue));
+                    const nextDescription = stripMigrationHeaderProtection(editValue);
+                    // Nothing visible changed: just close the editor.
+                    if (visibleContentOf(nextDescription) === visibleContentOf(issue.description || '')) { setEditing(null); return; }
+                    handleUpdate('description', nextDescription);
                   }} disabled={isUploadingDescription}
                     className="bg-blue-600 text-white text-[13px] font-medium px-4 py-1.5 rounded hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
                     {isUploadingDescription ? 'Uploading…' : 'Save'}
