@@ -8,6 +8,7 @@
 // browser. Pure SVG + CSS, no image assets.
 import { useEffect, useRef, useState } from 'react';
 import { useFestive } from '@/lib/festive';
+import { TREE_W } from '@/components/layout/ChristmasTrees';
 
 const HIDE_KEY = 'santa_hidden_season';
 const W = 210;            // sleigh + reindeer, on screen
@@ -157,7 +158,9 @@ export default function ChristmasSanta() {
     if (!visible) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const s = st.current;
-    const bounds = () => ({ maxX: Math.max(8, window.innerWidth - W - 8), homeY: window.innerHeight - H - GROUND });
+    // Flies between the two corner trees (ChristmasTrees), turning at each.
+    const minX = TREE_W + 4;
+    const bounds = () => ({ maxX: Math.max(minX, window.innerWidth - W - TREE_W - 4), homeY: window.innerHeight - H - GROUND });
     if (!s.ready) {
       const { maxX, homeY } = bounds();
       s.x = maxX; s.y = homeY; s.ready = true;
@@ -173,12 +176,12 @@ export default function ChristmasSanta() {
           s.x = maxX; s.y = homeY;
         } else {
           s.x += s.dir * SPEED * dt;
-          if (s.x <= 8) { s.x = 8; s.dir = 1; setFacing(1); }
+          if (s.x <= minX) { s.x = minX; s.dir = 1; setFacing(1); }
           else if (s.x >= maxX) { s.x = maxX; s.dir = -1; setFacing(-1); }
           s.y = homeY + Math.sin(now / 320) * 3;
         }
       } else if (s.mode === 'return') {
-        s.x = Math.min(Math.max(s.x, 8), maxX);
+        s.x = Math.min(Math.max(s.x, minX), maxX);
         s.y += (homeY - s.y) * Math.min(1, dt * 3.5);
         if (Math.abs(homeY - s.y) < 1.5) { s.y = homeY; s.mode = 'fly'; }
       }

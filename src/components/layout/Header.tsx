@@ -11,6 +11,7 @@ import { getInitials, timeAgo } from '@/lib/utils';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import CreateIssueModal from '@/components/issues/CreateIssueModal';
 import ChristmasSanta from '@/components/layout/ChristmasSanta';
+import ChristmasTrees from '@/components/layout/ChristmasTrees';
 import { isFestiveSeason, setFestiveEnabled, useFestive } from '@/lib/festive';
 import {
   Search,
@@ -210,6 +211,7 @@ export default function Header() {
 
   return (
     <>
+      <ChristmasTrees />
       <ChristmasSanta />
       {/*
         z-40, not z-30 -- z-index on a child (the notification/user-menu
