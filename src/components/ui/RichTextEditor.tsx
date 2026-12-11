@@ -8,6 +8,9 @@ import {
   Heading1, Heading2, Type,
 } from 'lucide-react';
 
+// File names go into editor markup, so a name with < > & can't break it.
+const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 interface Member {
   id: string;
   firstName?: string;
@@ -108,7 +111,50 @@ export default function RichTextEditor({
   };
   const endUpload = () => {
     pendingUploads.current = Math.max(0, pendingUploads.current - 1);
-    if (pendingUploads.current === 0) onUploadingChange?.(false);
+    if (pendingUploads.current === 0) {
+      // Nothing is uploading any more, so any "Uploading…" placeholder still
+      // in the text is stuck (its upload finished but the placeholder was not
+      // found to replace). Remove it so it never gets saved with the ticket.
+      if (removeStalePlaceholders()) emit();
+      onUploadingChange?.(false);
+    }
+  };
+
+  // ── Upload placeholders ──────────────────────────────────────────────
+  // While a file uploads, an "Uploading…" chip marks where it goes. It is
+  // found again by its id, then by a data attribute, then by its text --
+  // the browser can rewrite inserted markup, and a placeholder that can't be
+  // found used to stay in the text for good (and be saved with the ticket).
+  const PLACEHOLDER_STYLE = 'display:inline-block;padding:4px 8px;background:#f1f5f9;border-radius:6px;color:#64748b;font-size:12px;';
+  const placeholderHtml = (id: string, label: string) =>
+    `<span id="${id}" data-rte-upload="${id}" contenteditable="false" style="${PLACEHOLDER_STYLE}">${label}</span>&nbsp;`;
+  const isPlaceholderText = (t: string | null) => !!t && /^Uploading (".*"|pasted image)/.test(t.trim());
+  const findPlaceholder = (id: string, textPrefix?: string): HTMLElement | null => {
+    const byId = document.getElementById(id);
+    if (byId) return byId;
+    const root = editorRef.current;
+    if (!root) return null;
+    const byAttr = root.querySelector<HTMLElement>(`[data-rte-upload="${id}"]`);
+    if (byAttr || !textPrefix) return byAttr;
+    return Array.from(root.querySelectorAll<HTMLElement>('span')).find((s) => (s.textContent || '').trim().startsWith(textPrefix)) || null;
+  };
+  // Put the finished upload where its placeholder was; if the placeholder is
+  // gone, add it at the end rather than silently dropping the file.
+  const placeUpload = (placeholder: HTMLElement | null, node: Node) => {
+    if (placeholder) { placeholder.replaceWith(node); return; }
+    const root = editorRef.current;
+    if (!root) return;
+    const p = document.createElement('p');
+    p.appendChild(node);
+    root.appendChild(p);
+  };
+  const removeStalePlaceholders = (): boolean => {
+    const root = editorRef.current;
+    if (!root) return false;
+    const stale = Array.from(root.querySelectorAll<HTMLElement>('[data-rte-upload], span[contenteditable="false"]'))
+      .filter((s) => s.hasAttribute('data-rte-upload') || isPlaceholderText(s.textContent));
+    stale.forEach((s) => s.remove());
+    return stale.length > 0;
   };
   // Tracks the last value *this editor* emitted, so the sync effect below can
   // tell "value changed because we just typed it" apart from "value changed
@@ -588,11 +634,10 @@ export default function RichTextEditor({
   const insertImage = (file: File) => {
     const placeholderId = `up-${Math.random().toString(36).slice(2)}`;
     editorRef.current?.focus();
-    document.execCommand('insertHTML', false,
-      `<span id="${placeholderId}" contenteditable="false" style="display:inline-block;padding:4px 8px;background:#f1f5f9;border-radius:6px;color:#64748b;font-size:12px;">Uploading "${file.name}"…</span>&nbsp;`
-    );
+    document.execCommand('insertHTML', false, placeholderHtml(placeholderId, `Uploading "${escapeHtml(file.name)}"…`));
     emit();
     beginUpload();
+    const findMine = () => findPlaceholder(placeholderId, `Uploading "${file.name}"`);
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -608,7 +653,7 @@ export default function RichTextEditor({
         canvas.getContext('2d')!.drawImage(img, 0, 0, w, h);
         // JPEG at 0.75 quality — ~10x smaller than raw PNG for photos
         canvas.toBlob(async (blob) => {
-          const placeholder = document.getElementById(placeholderId);
+          const placeholder = findMine();
           if (!blob) {
             placeholder?.remove();
             warn(`Could not process "${file.name}".`);
@@ -625,10 +670,10 @@ export default function RichTextEditor({
           }
           const uploadName = file.name.replace(/\.\w+$/, '.jpg');
           const result = await uploadFile(new File([blob], uploadName, { type: 'image/jpeg' }), (pct) => {
-            const p = document.getElementById(placeholderId);
+            const p = findMine();
             if (p) p.textContent = `Uploading "${file.name}" ${pct}%…`;
           });
-          const el = document.getElementById(placeholderId);
+          const el = findMine();
           if (!result) { el?.remove(); emit(); endUpload(); return; }
           const imgEl = document.createElement('img');
           imgEl.src = result.url;
@@ -668,13 +713,13 @@ export default function RichTextEditor({
           removeBtn.style.cssText = 'position:absolute;top:4px;right:4px;width:20px;height:20px;align-items:center;justify-content:center;background:rgba(15,23,42,0.75);color:#fff;border-radius:9999px;font-size:13px;line-height:1;cursor:pointer;';
           removeBtn.textContent = '×';
           wrap.appendChild(removeBtn);
-          el?.replaceWith(wrap);
+          placeUpload(el, wrap);
           emit();
           endUpload();
         }, 'image/jpeg', 0.75);
       };
       img.onerror = () => {
-        document.getElementById(placeholderId)?.remove();
+        findMine()?.remove();
         warn(`Could not read "${file.name}".`);
         emit();
         endUpload();
@@ -694,17 +739,16 @@ export default function RichTextEditor({
     const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
     const sizeKb = (file.size / 1024).toFixed(0);
     editorRef.current?.focus();
-    document.execCommand('insertHTML', false,
-      `<span id="${placeholderId}" contenteditable="false" style="display:inline-block;padding:4px 8px;background:#f1f5f9;border-radius:6px;color:#64748b;font-size:12px;">Uploading "${file.name}"…</span>&nbsp;`
-    );
+    document.execCommand('insertHTML', false, placeholderHtml(placeholderId, `Uploading "${escapeHtml(file.name)}"…`));
     emit();
     beginUpload();
+    const findMine = () => findPlaceholder(placeholderId, `Uploading "${file.name}"`);
 
     uploadFile(file, (pct) => {
-      const p = document.getElementById(placeholderId);
+      const p = findMine();
       if (p) p.textContent = `Uploading "${file.name}" ${pct}%…`;
     }).then((result) => {
-      const el = document.getElementById(placeholderId);
+      const el = findMine();
       if (!result) { el?.remove(); emit(); endUpload(); return; }
       const a = document.createElement('a');
       a.href = result.url;
@@ -713,8 +757,8 @@ export default function RichTextEditor({
       a.setAttribute('data-filesize', `${sizeKb} KB`);
       a.setAttribute('contenteditable', 'false');
       a.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;margin:4px 2px;text-decoration:none;color:#1e40af;font-size:12px;font-weight:500;cursor:pointer;';
-      a.innerHTML = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${file.name}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
-      el?.replaceWith(a);
+      a.innerHTML = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${escapeHtml(file.name)}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
+      placeUpload(el, a);
       emit();
       endUpload();
     });
@@ -743,8 +787,9 @@ export default function RichTextEditor({
       const placeholderId = `up-${Math.random().toString(36).slice(2)}`;
       const placeholder = document.createElement('span');
       placeholder.id = placeholderId;
+      placeholder.setAttribute('data-rte-upload', placeholderId);
       placeholder.setAttribute('contenteditable', 'false');
-      placeholder.style.cssText = 'display:inline-block;padding:4px 8px;background:#f1f5f9;border-radius:6px;color:#64748b;font-size:12px;';
+      placeholder.style.cssText = PLACEHOLDER_STYLE;
       placeholder.textContent = 'Uploading pasted image…';
       img.replaceWith(placeholder);
       images.push({ placeholderId, src });
@@ -798,7 +843,7 @@ export default function RichTextEditor({
         probe.src = URL.createObjectURL(blob);
       });
       const result = await uploadFile(file);
-      const el = document.getElementById(placeholderId);
+      const el = findPlaceholder(placeholderId);
       if (!result) { el?.remove(); emit(); return; }
       const imgEl = document.createElement('img');
       imgEl.src = result.url;
@@ -821,7 +866,7 @@ export default function RichTextEditor({
       removeBtn.style.cssText = 'position:absolute;top:4px;right:4px;width:20px;height:20px;align-items:center;justify-content:center;background:rgba(15,23,42,0.75);color:#fff;border-radius:9999px;font-size:13px;line-height:1;cursor:pointer;';
       removeBtn.textContent = '×';
       wrap.appendChild(removeBtn);
-      el?.replaceWith(wrap);
+      placeUpload(el, wrap);
       emit();
     } catch {
       // A blob: URL is a dead end no matter what -- it's an opaque handle
@@ -838,7 +883,7 @@ export default function RichTextEditor({
       // it) rather than silently losing content the user clearly intended
       // to paste. Confirmed as a real, common case: screenshots copied
       // from another website into a ticket/KB article/comment.
-      const el = document.getElementById(placeholderId);
+      const el = findPlaceholder(placeholderId);
       if (el && /^https?:\/\//i.test(src)) {
         const imgEl = document.createElement('img');
         imgEl.src = src;
