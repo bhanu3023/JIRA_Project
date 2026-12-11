@@ -185,7 +185,7 @@ const COMBINATION_OPTIONS = [
   'Cirtix - OneDrive', 'Cirtix - SharePoint', 'Cirtix - MyDrive',
   'Cirtix - SharedDrive', 'Cirtix - Cirtix',
   'Egnyte - OneDrive', 'Egnyte - SharePoint', 'Egnyte - MyDrive',
-  'Egnyte - Shared Drive', 'Egnyte - Azure',
+  'Egnyte - Shared Drive', 'Egnyte - Azure', 'Egnyte - Dropbox',
   'SharePoint - ShareDrive', 'SharePoint - MyDrive', 'SharePoint - SharePoint',
   'SharePoint - Amazon S3', 'SharePoint - Azure', 'SharePoint - Egnyte',
   'NFS - OneDrive', 'NFS - SharePoint', 'NFS - MyDrive', 'NFS - SharedDrive', 'NFS - Blob',
