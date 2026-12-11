@@ -10,7 +10,6 @@ import { api } from '@/lib/api';
 import { getInitials, timeAgo } from '@/lib/utils';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import CreateIssueModal from '@/components/issues/CreateIssueModal';
-import ChristmasGarland from '@/components/layout/ChristmasGarland';
 import {
   Search,
   Bell,
@@ -208,8 +207,6 @@ export default function Header() {
 
   return (
     <>
-      <ChristmasGarland />
-
       {/*
         z-40, not z-30 -- z-index on a child (the notification/user-menu
         dropdowns below, at z-50) only ranks it within ITS OWN ancestor's

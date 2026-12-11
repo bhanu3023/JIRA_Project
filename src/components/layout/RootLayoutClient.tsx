@@ -10,6 +10,7 @@ import Header from '@/components/layout/Header';
 import DotLoader from '@/components/ui/DotLoader';
 import NavigationLoader from '@/components/ui/NavigationLoader';
 import ChunkErrorReloader from '@/components/layout/ChunkErrorReloader';
+import ChristmasGarland from '@/components/layout/ChristmasGarland';
 
 export default function RootLayoutClient({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, initializing, loadUser, sidebarOpen, loadDisabledPriorities } = useStore(
@@ -79,35 +80,45 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
   }, [initializing, isAuthenticated, isAuthPage, router]);
 
   if (isAuthPage) {
-    return <><ChunkErrorReloader /><main className="min-h-screen bg-white">{children}</main></>;
+    return <><ChristmasGarland /><ChunkErrorReloader /><main className="min-h-screen bg-white">{children}</main></>;
   }
 
   if (initializing || (!isAuthenticated && !isAuthPage)) {
     return (
       <>
+        <ChristmasGarland />
         <ChunkErrorReloader />
-        <div className="flex h-screen items-center justify-center bg-white">
+        <div className="flex h-[calc(100vh-1.75rem)] items-center justify-center bg-white">
           <DotLoader />
         </div>
       </>
     );
   }
 
+  // flex-col, with the garland as its own fixed-height row above a flex-1
+  // (min-h-0, so its own internal overflow-auto main still clips correctly
+  // instead of growing past its share) row for the actual app shell -- the
+  // garland takes a slice off the top of the viewport instead of pushing
+  // the whole page taller, so the sidebar/header/main's existing h-screen-
+  // based sizing and internal scrolling are otherwise untouched.
   return (
-    <div className="flex h-screen overflow-hidden bg-white dark:bg-slate-900">
-      <ChunkErrorReloader />
-      {isAuthenticated && <Sidebar />}
-      {/* max-sm:ml-0 -- below the sm breakpoint the sidebar is an
-          off-canvas overlay (see Sidebar.tsx), not part of the layout
-          flow, so reserving 288px/60px of margin for it here just wasted
-          most of a phone's actual screen width for nothing visible. */}
-      <div
-        className={`flex flex-1 flex-col overflow-hidden max-sm:ml-0 ${isAuthenticated && sidebarOpen ? 'ml-72' : isAuthenticated ? 'ml-[60px]' : ''}`}
-      >
-        {isAuthenticated && <Header />}
-        <div className="relative flex-1 overflow-hidden">
-          <NavigationLoader />
-          <main className="h-full overflow-auto bg-[#FAFBFC] dark:bg-slate-900">{children}</main>
+    <div className="flex h-screen flex-col overflow-hidden bg-white dark:bg-slate-900">
+      <ChristmasGarland />
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <ChunkErrorReloader />
+        {isAuthenticated && <Sidebar />}
+        {/* max-sm:ml-0 -- below the sm breakpoint the sidebar is an
+            off-canvas overlay (see Sidebar.tsx), not part of the layout
+            flow, so reserving 288px/60px of margin for it here just wasted
+            most of a phone's actual screen width for nothing visible. */}
+        <div
+          className={`flex flex-1 flex-col overflow-hidden max-sm:ml-0 ${isAuthenticated && sidebarOpen ? 'ml-72' : isAuthenticated ? 'ml-[60px]' : ''}`}
+        >
+          {isAuthenticated && <Header />}
+          <div className="relative flex-1 overflow-hidden">
+            <NavigationLoader />
+            <main className="h-full overflow-auto bg-[#FAFBFC] dark:bg-slate-900">{children}</main>
+          </div>
         </div>
       </div>
     </div>

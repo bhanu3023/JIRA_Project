@@ -5,6 +5,7 @@ import { Inter } from 'next/font/google';
 import Script from 'next/script';
 import RootLayoutClient from '@/components/layout/RootLayoutClient';
 import ThemeProvider from '@/components/layout/ThemeProvider';
+import SnowfallCanvas from '@/components/layout/SnowfallCanvas';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -61,6 +62,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <RootLayoutClient>{children}</RootLayoutClient>
           </Suspense>
         </ThemeProvider>
+        {/* Mounted once here, truly outside the auth/app branching in
+            RootLayoutClient, so it's the one instance that covers every
+            route -- including /auth/login -- without re-mounting on
+            navigation. Fixed + pointer-events-none, so it never affects
+            layout or blocks a click underneath it. */}
+        <SnowfallCanvas />
       </body>
     </html>
   );
