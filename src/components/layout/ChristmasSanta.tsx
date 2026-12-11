@@ -7,7 +7,7 @@
 // The small x (on hover) hides it for the rest of the season, saved in this
 // browser. Pure SVG + CSS, no image assets.
 import { useEffect, useRef, useState } from 'react';
-import { isChristmasSeason } from '@/components/layout/christmas-season';
+import { useFestive } from '@/lib/festive';
 
 const HIDE_KEY = 'santa_hidden_season';
 const W = 210;            // sleigh + reindeer, on screen
@@ -130,7 +130,10 @@ type Mode = 'fly' | 'drag' | 'rest' | 'return';
 type Gift = { id: number; x: number; y: number; dx: number; dy: number; rot: number; colors: [string, string] };
 
 export default function ChristmasSanta() {
-  const [visible, setVisible] = useState(false);
+  // The season and the profile menu's holiday-effects switch (lib/festive).
+  const festive = useFestive();
+  const [notHidden, setNotHidden] = useState(false);
+  const visible = festive && notHidden;
   const [facing, setFacing] = useState<1 | -1>(-1);   // 1 = flying right
   const [dragging, setDragging] = useState(false);
   const [greeting, setGreeting] = useState(false);
@@ -141,11 +144,11 @@ export default function ChristmasSanta() {
   const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const giftId = useRef(0);
 
-  // Decided after mount: the season and the "hidden" choice are per browser.
+  // Decided after mount: the "hide Santa" choice is per browser.
   useEffect(() => {
     let hidden = false;
     try { hidden = localStorage.getItem(HIDE_KEY) === seasonKey(); } catch {}
-    setVisible(isChristmasSeason() && !hidden);
+    setNotHidden(!hidden);
   }, []);
 
   // Flight loop: moves the sleigh by writing its transform directly, so the
@@ -246,7 +249,7 @@ export default function ChristmasSanta() {
   const hide = (e: React.MouseEvent) => {
     e.stopPropagation();
     try { localStorage.setItem(HIDE_KEY, seasonKey()); } catch {}
-    setVisible(false);
+    setNotHidden(false);
   };
 
   return (
