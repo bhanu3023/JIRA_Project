@@ -4,32 +4,32 @@
 // the app for December -- pure CSS/SVG (no image asset), so it tiles
 // crisply at any screen width and costs nothing to load. Swap COLORS or
 // remove the import in Header.tsx once the season's over.
-const COLORS = ['#e0283e', '#3b5fe0', '#1fa05a', '#e8b23a', '#8b5cf6', '#e0283e', '#3b5fe0', '#1fa05a'];
-const SEG_W = 60;
-const TILE_W = SEG_W * COLORS.length; // 480
-const TILE_H = 34;
-const BAND_H = 11;
+const COLORS = ['#3b5fe0', '#1fa05a', '#e8b23a', '#8b5cf6', '#e0283e', '#3b5fe0', '#e0283e', '#3b5fe0', '#1fa05a', '#e0283e', '#8b5cf6', '#3b5fe0'];
+const SEG_W = 34;
+const TILE_W = SEG_W * COLORS.length; // 408
+const TILE_H = 26;
+const BAND_H = 9;
 
-// Dense diagonal cross-hatch over a solid band, simulating a woven tinsel
-// strand's texture instead of a flat line.
+// Dense, fine diagonal cross-hatch over a solid band -- simulates a fluffy
+// woven tinsel strand's texture rather than a flat geometric line.
 const WEAVE_PATTERN = `
-  <pattern id="weave" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-    <rect width="7" height="7" fill="#1f6b3c" />
-    <line x1="0" y1="0" x2="0" y2="7" stroke="#2f8a4f" stroke-width="2.5" />
-    <line x1="3.5" y1="0" x2="3.5" y2="7" stroke="#164d2c" stroke-width="1.5" />
+  <pattern id="weave" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="4.5" height="4.5" fill="#1f6b3c" />
+    <line x1="0" y1="0" x2="0" y2="4.5" stroke="#2f8a4f" stroke-width="1.6" />
+    <line x1="2.25" y1="0" x2="2.25" y2="4.5" stroke="#164d2c" stroke-width="1" />
   </pattern>
 `;
 
+// Bulbs sit right against the band's bottom edge (slightly overlapping it),
+// no visible string/cap -- matches a real garland where the lights are
+// woven directly into the strand, not dangling below it.
+const BULB_R = 6;
 const bulbs = COLORS.map((color, i) => {
   const cx = SEG_W * i + SEG_W / 2;
-  const stringTopY = BAND_H;
-  const stringBotY = BAND_H + 7;
-  const bulbCy = stringBotY + 6;
+  const bulbCy = BAND_H + BULB_R - 2;
   return `
-    <line x1="${cx}" y1="${stringTopY}" x2="${cx}" y2="${stringBotY}" stroke="#c9a84c" stroke-width="1.5" />
-    <rect x="${cx - 2.5}" y="${stringBotY - 1}" width="5" height="3.5" rx="1" fill="#c9a84c" />
-    <circle cx="${cx}" cy="${bulbCy}" r="6.5" fill="${color}" />
-    <ellipse cx="${cx - 2}" cy="${bulbCy - 2.2}" rx="1.8" ry="1" fill="#ffffff" opacity="0.55" />
+    <circle cx="${cx}" cy="${bulbCy}" r="${BULB_R}" fill="${color}" />
+    <ellipse cx="${cx - 2}" cy="${bulbCy - 2.2}" rx="1.6" ry="0.9" fill="#ffffff" opacity="0.55" />
   `;
 }).join('');
 
@@ -48,7 +48,7 @@ export default function ChristmasGarland() {
   // header sits at the very top of the viewport) ends up once scrolled.
   return (
     <div
-      className="h-9 w-full flex-shrink-0 bg-[#f7f3ea] dark:bg-slate-800"
+      className="h-7 w-full flex-shrink-0 bg-[#f7f3ea] dark:bg-slate-800"
       style={{ backgroundImage: GARLAND_BG, backgroundRepeat: 'repeat-x', backgroundPosition: 'top', backgroundSize: `${TILE_W}px ${TILE_H}px` }}
       aria-hidden="true"
     />
