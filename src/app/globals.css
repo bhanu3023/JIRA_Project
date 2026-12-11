@@ -79,20 +79,6 @@ html.dark {
   @apply bg-gray-400;
 }
 
-/* December garland bulbs (ChristmasGarland.tsx) -- each bulb's own
-   animation-delay staggers these so the strand twinkles unevenly like a
-   real string of lights, not in lockstep. */
-@keyframes christmas-twinkle {
-  0%, 100% { opacity: 1; filter: brightness(1); }
-  50% { opacity: 0.55; filter: brightness(1.4); }
-}
-.christmas-twinkle {
-  animation: christmas-twinkle 2.6s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .christmas-twinkle { animation: none; }
-}
-
 .drag-over {
   @apply ring-2 ring-violet-400 bg-violet-50;
 }

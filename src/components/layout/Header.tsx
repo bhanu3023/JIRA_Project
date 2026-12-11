@@ -11,6 +11,7 @@ import { getInitials, timeAgo } from '@/lib/utils';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import CreateIssueModal from '@/components/issues/CreateIssueModal';
 import ChristmasSanta from '@/components/layout/ChristmasSanta';
+import { isFestiveSeason, setFestiveEnabled, useFestive } from '@/lib/festive';
 import {
   Search,
   Bell,
@@ -66,6 +67,7 @@ export default function Header() {
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
+  const festiveOn = useFestive();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -478,6 +480,17 @@ export default function Header() {
                         </button>
                       ))}
                     </div>
+                    {isFestiveSeason() && (
+                      <button
+                        onClick={() => setFestiveEnabled(!festiveOn)}
+                        className="mt-2 flex w-full items-center justify-between rounded-md px-1 py-1.5 text-[12.5px] text-gray-700 hover:bg-gray-50"
+                      >
+                        <span>Holiday lights &amp; snow</span>
+                        <span className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${festiveOn ? 'bg-blue-600' : 'bg-gray-300'}`}>
+                          <span className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${festiveOn ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="border-t border-gray-200 py-1">

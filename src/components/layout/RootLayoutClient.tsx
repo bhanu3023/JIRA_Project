@@ -85,13 +85,13 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
 
   if (initializing || (!isAuthenticated && !isAuthPage)) {
     return (
-      <>
+      <div className="flex h-screen flex-col bg-white">
         <ChristmasGarland />
         <ChunkErrorReloader />
-        <div className="flex h-[calc(100vh-1.75rem)] items-center justify-center bg-white">
+        <div className="flex flex-1 items-center justify-center">
           <DotLoader />
         </div>
-      </>
+      </div>
     );
   }
 
