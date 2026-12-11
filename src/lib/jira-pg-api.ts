@@ -168,7 +168,17 @@ function sanitizeRichText(html: string | null | undefined): string {
   // this was noticed, the original text was already gone; this prevents the
   // next person's comment from suffering the same unrecoverable loss.
   const sanitizedText = sanitized.replace(/<[^>]*>/g, '').trim();
-  if (!sanitizedText && html.trim()) {
+  // A description/comment that's PURELY an uploaded image (or just a divider)
+  // legitimately strips down to zero TEXT even when sanitizing worked
+  // perfectly -- images aren't text. The safety net above used to treat that
+  // the same as a genuine swallow failure and nuke the real, valid <img> tag
+  // into literal "&lt;img src=..." text, visible verbatim on the page (CF-
+  // 36242: an image-only description rendered as raw markup after save).
+  // Only fall back when there's truly no img/hr either, i.e. sanitizing
+  // really did eat everything, same as the original CF-33365/CF-34159 cases
+  // this net was built for.
+  const hasVisualContent = /<img\b/i.test(sanitized) || /<hr\b/i.test(sanitized);
+  if (!sanitizedText && !hasVisualContent && html.trim()) {
     return html.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
   return sanitized;
