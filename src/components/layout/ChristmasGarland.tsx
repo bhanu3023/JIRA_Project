@@ -1,72 +1,46 @@
 'use client';
 
-import { useMemo } from 'react';
+// A thin festive strip across the top of the app for the season: a row of
+// little Christmas trees with twinkling ornaments on a snowy edge. Pure SVG
+// (no image asset), tiled as a background, so it stays crisp at any width
+// and costs nothing to load. It shows only in the festive season
+// (see isChristmasSeason) and disappears on its own afterwards.
+import { isChristmasSeason } from '@/components/layout/christmas-season';
 
-// A woven tinsel strand with real, individually-twinkling ornament bulbs
-// across the top of the app for December. The strand texture is a tiled
-// CSS/SVG background (cheap, crisp at any width); the bulbs are real DOM
-// nodes rather than baked into that same image specifically so each one can
-// twinkle on its own staggered timer (see globals.css's christmas-twinkle
-// keyframes) instead of the whole strip pulsing in lockstep, which read as
-// flat/mechanical in an earlier version. Mounted once in RootLayoutClient
-// (not here) so it shows on every page, login included.
-const COLORS = ['#3b5fe0', '#1fa05a', '#e8b23a', '#8b5cf6', '#e0283e', '#3b5fe0', '#e0283e', '#3b5fe0', '#1fa05a', '#e0283e', '#8b5cf6', '#3b5fe0'];
-const SEG_W = 34;
-const BAND_H = 9;
-const BULB_D = 12;
-// Enough bulbs to cover very wide desktop monitors; the container clips
-// anything past its actual width, so this is just a safe upper bound, not a
-// per-viewport calculation.
-const BULB_COUNT = 90;
+const ORNAMENTS = ['#e53e3e', '#f6c343', '#4a69e2', '#ec4899', '#f97316', '#06b6d4'];
 
-// Fine diagonal cross-hatch, tiled horizontally only -- simulates a fluffy
-// woven tinsel texture rather than a flat line of solid green.
-const WEAVE_TILE = 4.5;
-const WEAVE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="${WEAVE_TILE}" height="${WEAVE_TILE}" viewBox="0 0 ${WEAVE_TILE} ${WEAVE_TILE}">
-<rect width="${WEAVE_TILE}" height="${WEAVE_TILE}" fill="#1f6b3c" />
-<g transform="rotate(45 ${WEAVE_TILE / 2} ${WEAVE_TILE / 2})">
-<line x1="${WEAVE_TILE / 2}" y1="-4.5" x2="${WEAVE_TILE / 2}" y2="9" stroke="#2f8a4f" stroke-width="1.6" />
-</g>
+// One tree, centred on cx. Ornaments twinkle at staggered times.
+function tree(cx: number, green: string, offset: number) {
+  const balls: [number, number][] = [[-4, 11], [4, 15], [-6, 20], [2, 21], [7, 22]];
+  return `
+<polygon points="${cx},5 ${cx + 7},13 ${cx - 7},13" fill="${green}" />
+<polygon points="${cx},9 ${cx + 10},19 ${cx - 10},19" fill="${green}" />
+<polygon points="${cx},14 ${cx + 13},25 ${cx - 13},25" fill="${green}" />
+<rect x="${cx - 2}" y="25" width="4" height="3" fill="#7c4a1e" />
+<polygon points="${cx},0.5 ${cx + 1.4},3.6 ${cx + 4.6},3.8 ${cx + 2.1},5.8 ${cx + 2.9},9 ${cx},7.2 ${cx - 2.9},9 ${cx - 2.1},5.8 ${cx - 4.6},3.8 ${cx - 1.4},3.6" fill="#f6c343" />
+${balls.map(([dx, y], i) => `<circle cx="${cx + dx}" cy="${y}" r="1.6" fill="${ORNAMENTS[(i + offset) % ORNAMENTS.length]}"><animate attributeName="opacity" values="1;0.35;1" dur="1.8s" begin="${((i + offset) * 0.3).toFixed(1)}s" repeatCount="indefinite" /></circle>`).join('')}`;
+}
+
+const STRIP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="30" viewBox="0 0 96 30">
+${tree(24, '#1f7a3a', 0)}
+${tree(72, '#15803d', 3)}
+<path d="M0,28 Q12,26 24,28 T48,28 T72,28 T96,28 V30 H0 Z" fill="#ffffff" />
+<circle cx="48" cy="8" r="1" fill="#ffffff" /><circle cx="6" cy="14" r="0.8" fill="#ffffff" /><circle cx="90" cy="5" r="0.9" fill="#ffffff" />
 </svg>`;
-const WEAVE_BG = `url("data:image/svg+xml,${encodeURIComponent(WEAVE_SVG)}")`;
+
+const STRIP_BG = `url("data:image/svg+xml,${encodeURIComponent(STRIP_SVG)}")`;
 
 export default function ChristmasGarland() {
-  // Deterministic (seeded by index, not Math.random on every render) so
-  // server and client markup match -- a real Math.random() here would
-  // trigger a hydration mismatch on every load.
-  const bulbs = useMemo(
-    () => Array.from({ length: BULB_COUNT }, (_, i) => ({
-      color: COLORS[i % COLORS.length],
-      delayMs: (i * 223) % 2600,
-    })),
-    []
-  );
-
+  if (!isChristmasSeason()) return null;
+  // Deliberately NOT sticky -- scrolls away with the rest of the page
+  // instead of staying pinned, so it doesn't shift where the header (and
+  // every other page's own sticky toolbar, several of which assume the
+  // header sits at the very top of the viewport) ends up once scrolled.
   return (
     <div
-      className="relative h-7 w-full flex-shrink-0 overflow-hidden bg-[#f7f3ea] dark:bg-slate-800"
+      className="h-[30px] w-full flex-shrink-0 bg-[#f7f3ea] dark:bg-slate-800"
+      style={{ backgroundImage: STRIP_BG, backgroundRepeat: 'repeat-x', backgroundPosition: 'bottom', backgroundSize: '96px 30px' }}
       aria-hidden="true"
-    >
-      <div
-        className="absolute inset-x-0 top-0"
-        style={{ height: BAND_H, backgroundImage: WEAVE_BG, backgroundRepeat: 'repeat' }}
-      />
-      <div className="absolute inset-x-0 flex" style={{ top: BAND_H - 3 }}>
-        {bulbs.map((b, i) => (
-          <div key={i} className="flex items-start justify-center" style={{ width: SEG_W, flexShrink: 0 }}>
-            <span
-              className="christmas-twinkle block rounded-full"
-              style={{
-                width: BULB_D,
-                height: BULB_D,
-                backgroundColor: b.color,
-                boxShadow: `0 0 5px ${b.color}`,
-                animationDelay: `${b.delayMs}ms`,
-              }}
-            />
-          </div>
-        ))}
-      </div>
-    </div>
+    />
   );
 }
