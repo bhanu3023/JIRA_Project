@@ -4,13 +4,15 @@
 // the bottom of the screen during the festive season and dropping presents
 // from the back of the sleigh as he goes. Drag the sleigh anywhere: the
 // moment it's let go it keeps flying, gliding back down to the bottom.
-// The small x (on hover) hides it for the rest of the season, saved in this
-// browser. Pure SVG + CSS, no image assets.
+// The small x (on hover) hides it until the page is reloaded.
+// Pure SVG + CSS, no image assets.
 import { useEffect, useRef, useState } from 'react';
 import { useFestive } from '@/lib/festive';
 import { TREE_W } from '@/components/layout/ChristmasTrees';
 
-const HIDE_KEY = 'santa_hidden_season';
+// Where the close button used to remember "hidden for the season"; only
+// cleared now, so anyone who hid Santa before sees him again.
+const OLD_HIDE_KEY = 'santa_hidden_season';
 const W = 210;            // sleigh + reindeer, on screen
 const H = 80;
 const GROUND = 44;        // how high above the bottom edge it flies
@@ -18,11 +20,6 @@ const SPEED = 70;         // px per second
 const GIFT_EVERY_MS = 700;
 const RETURN_RATE = 6;    // how fast it glides back down after a drag (1/s)
 const GIFT_COLORS: [string, string][] = [['#e53e3e', '#f6c343'], ['#22a06b', '#ffffff'], ['#4a69e2', '#f6c343'], ['#8b5cf6', '#ffffff'], ['#f97316', '#22a06b'], ['#ec4899', '#ffffff']];
-
-// The season a date belongs to, e.g. "2026" for Dec 2026 - 6 Jan 2027.
-function seasonKey(now = new Date()) {
-  return String(now.getMonth() === 11 ? now.getFullYear() : now.getFullYear() - 1);
-}
 
 const CSS = `
 .sleigh-svg .rd-leg { transform-box: view-box; }
@@ -133,7 +130,7 @@ type Gift = { id: number; x: number; y: number; dx: number; dy: number; rot: num
 export default function ChristmasSanta() {
   // The season and the profile menu's holiday-effects switch (lib/festive).
   const festive = useFestive();
-  const [notHidden, setNotHidden] = useState(false);
+  const [notHidden, setNotHidden] = useState(true);
   const visible = festive && notHidden;
   const [facing, setFacing] = useState<1 | -1>(-1);   // 1 = flying right
   const [dragging, setDragging] = useState(false);
@@ -144,11 +141,8 @@ export default function ChristmasSanta() {
   const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const giftId = useRef(0);
 
-  // Decided after mount: the "hide Santa" choice is per browser.
   useEffect(() => {
-    let hidden = false;
-    try { hidden = localStorage.getItem(HIDE_KEY) === seasonKey(); } catch {}
-    setNotHidden(!hidden);
+    try { localStorage.removeItem(OLD_HIDE_KEY); } catch {}
   }, []);
 
   // Flight loop: moves the sleigh by writing its transform directly, so the
@@ -252,7 +246,6 @@ export default function ChristmasSanta() {
 
   const hide = (e: React.MouseEvent) => {
     e.stopPropagation();
-    try { localStorage.setItem(HIDE_KEY, seasonKey()); } catch {}
     setNotHidden(false);
   };
 
@@ -298,7 +291,7 @@ export default function ChristmasSanta() {
           <button
             onPointerDown={(e) => e.stopPropagation()}
             onClick={hide}
-            title="Hide Santa for this season"
+            title="Hide Santa (he's back when you reload the page)"
             aria-label="Hide Santa"
             className="absolute -top-2 left-1/2 z-10 hidden h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full bg-gray-800/70 text-[12px] leading-none text-white hover:bg-gray-900 group-hover:flex"
           >
