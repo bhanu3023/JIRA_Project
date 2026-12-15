@@ -7,6 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { getInitials, timeAgo } from '@/lib/utils';
+import { resolveSlaGoal } from '@/lib/sla-goal';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import { PriorityIcon, getPriorityMeta } from '@/components/ui/PriorityIcon';
 import {
@@ -292,25 +293,10 @@ export default function SummaryPage() {
       for (const policy of slaPolicies) {
         if (!(policy.name || '').toLowerCase().includes(policyName.toLowerCase())) continue;
         if (policy.status !== 'active') continue;
-        let durationMs = 8 * 3_600_000;
-        for (const goal of (policy.goals || [])) {
-          if (goal.isPriorityGroup && goal.priorityRows) {
-            const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-            if (row?.timeValue) {
-              const val = parseFloat(row.timeValue);
-              const unit = (row.timeUnit || 'hours').toLowerCase();
-              durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-              break;
-            }
-          } else if (goal.timeValue) {
-            const val = parseFloat(goal.timeValue);
-            const unit = (goal.timeUnit || 'hours').toLowerCase();
-            durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-            break;
-          }
-        }
+        const goal = resolveSlaGoal(policy, { priority, type: issue.type, originDept: issue.original_dept || null });
+        if (!goal) return { matched: false, isBreached: false };
         const startedAt = issue.createdAt ? new Date(issue.createdAt).getTime() : Date.now();
-        const dueMs = startedAt + durationMs;
+        const dueMs = startedAt + goal.durationMs;
         const isBreached = !isResolved && dueMs < Date.now();
         return { matched: true, isBreached };
       }

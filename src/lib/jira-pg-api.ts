@@ -20,6 +20,7 @@ import { handleSavedFiltersApi } from '@/lib/saved-filters-api';
 import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict, isSanityCategory } from '@/lib/sanity-sla';
 import { resolveMcpAccessToken, isMcpAllowedRequest, ensureMcpTables } from '@/lib/mcp/store';
 import sanitizeHtml from 'sanitize-html';
+import { resolveSlaGoal, preserveSpecialGoals } from '@/lib/sla-goal';
 
 // Rich-text HTML (comment bodies, issue descriptions/root cause/fix
 // description) was stored completely unsanitized and later rendered via
@@ -3012,36 +3013,11 @@ async function pauseDeptSLA(issueKey: string | null, issueId: string | null, dep
 /**
  * Mark a dept as "running" in dept_sla_log (called after dept_sla_started_at = NOW()).
  */
-// Same priority -> goal-duration resolution used everywhere else in this
-// file (Filters' breach recompute, the dept-queue Summary sidebar, MBR's
-// By-Department tab, computeSLAInstancesPure) -- extracted once here since
-// this is a new call site, not touching the other several inline copies.
-function computeSlaGoalDurationMs(policy: any, priority: string): number {
-  let durationMs = 8 * 60 * 60 * 1000; // default 8h
-  for (const goal of (policy.goals || [])) {
-    if (goal.isPriorityGroup && Array.isArray(goal.priorityRows)) {
-      const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-      if (row?.timeValue) {
-        const val = parseFloat(row.timeValue);
-        const unit = (row.timeUnit || 'hours').toLowerCase();
-        durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-        break;
-      }
-    } else if (goal.timeValue) {
-      const val = parseFloat(goal.timeValue);
-      const unit = (goal.timeUnit || 'hours').toLowerCase();
-      durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-      break;
-    }
-  }
-  return durationMs;
-}
-
 async function startDeptSLA(issueKey: string | null, issueId: string | null, dept: string): Promise<void> {
   if (!dept) return;
   try {
     const row = await pool.query(
-      `SELECT dept_sla_log, "spaceId", priority FROM issues WHERE ${issueKey ? 'key=$1' : 'id=$1'}`,
+      `SELECT dept_sla_log, "spaceId", priority, type, COALESCE(original_dept, current_department) AS origin_dept FROM issues WHERE ${issueKey ? 'key=$1' : 'id=$1'}`,
       [issueKey || issueId]
     );
     const log: Record<string, any> = row.rows[0]?.dept_sla_log || {};
@@ -3081,8 +3057,9 @@ async function startDeptSLA(issueKey: string | null, issueId: string | null, dep
         });
         const priorElapsedMs = log[dept]?.elapsed_ms || 0;
         for (const policy of applicable) {
-          const durationMs = computeSlaGoalDurationMs(policy, priority);
-          const remainingMs = Math.max(0, durationMs - priorElapsedMs);
+          const goal = resolveSlaGoal(policy, { priority, type: row.rows[0]?.type, originDept: row.rows[0]?.origin_dept });
+          if (!goal) continue;
+          const remainingMs = Math.max(0, goal.durationMs - priorElapsedMs);
           const candidate = new Date(nowTs.getTime() + remainingMs);
           if (!computedDueDate || candidate < computedDueDate) computedDueDate = candidate;
         }
@@ -3484,30 +3461,15 @@ async function computePausedDeptSLA(
     const priority = (issueRow.priority || 'medium').toLowerCase();
     // Prefer dept-specific SLA policy, fall back to space-wide
     const policy = slaPolicies.find((p: any) => p.dept_name?.toLowerCase() === dept.toLowerCase()) || slaPolicies[0];
-    let goalDurationMs = 8 * 60 * 60 * 1000;
-    // Same "explicit 0 means this priority tier was removed" fix as
-    // computeSLAInstancesPure -- see its own comment for why. Returns null
-    // (no SLA data for this dept/ticket) rather than a bogus 0-duration
-    // result.
-    const goals: any[] = Array.isArray(policy.goals) ? policy.goals : [];
-    for (const goal of goals) {
-      if (goal.isPriorityGroup && Array.isArray(goal.priorityRows)) {
-        const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-        if (row && row.timeValue !== undefined && row.timeValue !== null && row.timeValue !== '') {
-          const val = parseFloat(row.timeValue);
-          if (val === 0) return null;
-          const unit = (row.timeUnit || 'hours').toLowerCase();
-          goalDurationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-          break;
-        }
-      } else if (goal.timeValue) {
-        const val = parseFloat(goal.timeValue);
-        if (val === 0) return null;
-        const unit = (goal.timeUnit || 'hours').toLowerCase();
-        goalDurationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-        break;
-      }
-    }
+    // null = no SLA for this ticket under this policy (removed priority tier,
+    // or a Pre-Sales ticket with no category yet).
+    const goal = resolveSlaGoal(policy, {
+      priority,
+      type: issueRow.type,
+      originDept: issueRow.original_dept || issueRow.originDepartment || null,
+    });
+    if (!goal) return null;
+    const goalDurationMs = goal.durationMs;
     // Paused SLAs are never breached — clock stopped, same rule as
     // computeIssueSLAsFromDb. This panel only renders once a ticket has
     // moved OUT of `dept` (Sent/Watching), so by definition the SLA clock
@@ -4192,6 +4154,7 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
 
     const priority = (issue.priority || 'medium').toLowerCase();
     const currentStatusName = (issue.status?.name || '').trim().toLowerCase();
+    const issueOriginDept: string | null = (issue as any).original_dept || (issue as any).originDepartment || null;
 
     // dept_sla_started_at is reset to NOW() on every department handoff --
     // including a RETURN to a dept that already spent some of its SLA
@@ -4241,43 +4204,20 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
         : deptLogEntry?.started_at
         ? new Date(deptLogEntry.started_at).getTime()
         : (issue.createdAt ? new Date(issue.createdAt).getTime() : Date.now());
-      let durationMs = 8 * 60 * 60 * 1000; // default 8h
-      // A priorityRow that EXISTS for this priority but whose value is
-      // explicitly 0 means this priority tier was deliberately removed
-      // from SLA tracking for this policy (confirmed for real: Migration
-      // and Dev's "Time to Resolution" policies both still list Highest
-      // -- and Dev also Lowest -- as 0h rows after those tiers were
-      // removed, rather than the row itself being deleted). Distinct from
-      // no matching row existing at all, which falls through to the 8h
-      // default below (a genuinely unconfigured priority, not a removed
-      // one). Previously this still computed a real "0h goal" SLA --
-      // dueTime collapsing to the same instant as startedAt (or earlier,
-      // once resolved/multi-visit), showing as permanently, instantly
-      // breached no matter what. A removed priority tier should mean no
-      // SLA tracking for it at all, not a broken always-breached one.
-      let isPriorityRemoved = false;
-      const goals: any[] = Array.isArray(policy.goals) ? policy.goals : [];
-      for (const goal of goals) {
-        if (goal.isPriorityGroup && Array.isArray(goal.priorityRows)) {
-          const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-          if (row && row.timeValue !== undefined && row.timeValue !== null && row.timeValue !== '') {
-            const val = parseFloat(row.timeValue);
-            if (val === 0) { isPriorityRemoved = true; break; }
-            const unit = (row.timeUnit || 'hours').toLowerCase();
-            durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-            break;
-          }
-        } else if (goal.timeValue) {
-          const val = parseFloat(goal.timeValue);
-          if (val === 0) { isPriorityRemoved = true; break; }
-          const unit = (goal.timeUnit || 'hours').toLowerCase();
-          durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-          break;
-        }
+      // null = no SLA tracking for this ticket under this policy: a priority
+      // tier explicitly set to 0 (deliberately removed -- e.g. Migration and
+      // Dev still list Highest as a 0h row), or a Pre-Sales-Team ticket whose
+      // work type has no hours (category not set yet). Neither should show a
+      // broken, instantly-breached 0h clock.
+      const goal = resolveSlaGoal(policy, { priority, type: issue.type, originDept: issueOriginDept });
+      if (!goal) return null;
+      let durationMs = goal.durationMs;
+      // Pre-Sept-2026 policy values only ever applied to the plain priority
+      // tiers, never to the work-type or origin-dept rules.
+      if (goal.rule === 'priority' || goal.rule === 'flat' || goal.rule === 'default') {
+        const historicalOverrideMs = getHistoricalOverrideDurationMs(issueDept, priority, periodStartMs);
+        if (historicalOverrideMs !== null) durationMs = historicalOverrideMs;
       }
-      if (isPriorityRemoved) return null;
-      const historicalOverrideMs = getHistoricalOverrideDurationMs(issueDept, priority, periodStartMs);
-      if (historicalOverrideMs !== null) durationMs = historicalOverrideMs;
 
       // Check if current status is a pause status for this policy
       const pauseStatuses: string[] = Array.isArray(policy.pauseStatuses)
@@ -4452,34 +4392,16 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
         if (!existing || new Date(p.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) newestByName.set(nameKey, p);
       }
       for (const policy of Array.from(newestByName.values())) {
-        let histDurationMs = 8 * 60 * 60 * 1000;
-        // Same "explicit 0 means this priority tier was removed, skip this
-        // instance entirely" fix as the current-department branch above --
-        // see its own comment for why.
-        let histIsPriorityRemoved = false;
-        const histGoals: any[] = Array.isArray(policy.goals) ? policy.goals : [];
-        for (const goal of histGoals) {
-          if (goal.isPriorityGroup && Array.isArray(goal.priorityRows)) {
-            const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-            if (row && row.timeValue !== undefined && row.timeValue !== null && row.timeValue !== '') {
-              const val = parseFloat(row.timeValue);
-              if (val === 0) { histIsPriorityRemoved = true; break; }
-              const unit = (row.timeUnit || 'hours').toLowerCase();
-              histDurationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-              break;
-            }
-          } else if (goal.timeValue) {
-            const val = parseFloat(goal.timeValue);
-            if (val === 0) { histIsPriorityRemoved = true; break; }
-            const unit = (goal.timeUnit || 'hours').toLowerCase();
-            histDurationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-            break;
-          }
-        }
-        if (histIsPriorityRemoved) continue;
+        // Same rule as the current-department branch above; null = no SLA
+        // for this ticket under this policy, so no card.
+        const histGoal = resolveSlaGoal(policy, { priority, type: issue.type, originDept: issueOriginDept });
+        if (!histGoal) continue;
+        let histDurationMs = histGoal.durationMs;
         const histStartedAt = histEntry.started_at ? new Date(histEntry.started_at).toISOString() : (issue.createdAt ? new Date(issue.createdAt).toISOString() : new Date().toISOString());
-        const histOverrideMs = getHistoricalOverrideDurationMs(histDeptKey, priority, new Date(histStartedAt).getTime());
-        if (histOverrideMs !== null) histDurationMs = histOverrideMs;
+        if (histGoal.rule === 'priority' || histGoal.rule === 'flat' || histGoal.rule === 'default') {
+          const histOverrideMs = getHistoricalOverrideDurationMs(histDeptKey, priority, new Date(histStartedAt).getTime());
+          if (histOverrideMs !== null) histDurationMs = histOverrideMs;
+        }
         const histElapsed: number = histEntry.elapsed_ms || 0;
         const histIsDone = histEntry.status === 'done';
         // Not clamped to 0 -- same reasoning as the live branch's
@@ -5402,31 +5324,21 @@ function computeSlaBreachedAndOverdue(
           ? policy.pauseStatuses.map((s: string) => s.trim().toLowerCase())
           : [];
         if (pauseStatuses.includes(currentStatusName)) continue; // paused — clock stopped
-        let durationMs = 8 * 60 * 60 * 1000; // default 8h, same fallback as computeIssueSLAsFromDb
-        // Same "explicit 0 means this priority tier was removed, skip it"
-        // fix as computeSLAInstancesPure -- see its own comment for why.
-        let priorityRemoved = false;
-        for (const goal of (policy.goals || [])) {
-          if (goal.isPriorityGroup && Array.isArray(goal.priorityRows)) {
-            const row = goal.priorityRows.find((r: any) => r.priority?.toLowerCase() === priority);
-            if (row && row.timeValue !== undefined && row.timeValue !== null && row.timeValue !== '') {
-              const val = parseFloat(row.timeValue);
-              if (val === 0) { priorityRemoved = true; break; }
-              const unit = (row.timeUnit || 'hours').toLowerCase();
-              durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-              break;
-            }
-          } else if (goal.timeValue) {
-            const val = parseFloat(goal.timeValue);
-            if (val === 0) { priorityRemoved = true; break; }
-            const unit = (goal.timeUnit || 'hours').toLowerCase();
-            durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-            break;
-          }
+        // Same rule as computeSLAInstancesPure. null = this ticket deliberately
+        // has no SLA under this policy (removed priority tier, or a Pre-Sales
+        // ticket with no category yet) -- that must also suppress the legacy
+        // jira_sla_breached fallback below, same as real tracked data does.
+        const goal = resolveSlaGoal(policy, {
+          priority,
+          type: i.type,
+          originDept: (i as any).original_dept || (i as any).originDepartment || null,
+        });
+        if (!goal) { priorityExplicitlyRemoved = true; continue; }
+        let durationMs = goal.durationMs;
+        if (goal.rule === 'priority' || goal.rule === 'flat' || goal.rule === 'default') {
+          const overrideMs = getHistoricalOverrideDurationMs(dept, priority, new Date(slaStartedAt).getTime());
+          if (overrideMs !== null) durationMs = overrideMs;
         }
-        if (priorityRemoved) { priorityExplicitlyRemoved = true; continue; }
-        const overrideMs = getHistoricalOverrideDurationMs(dept, priority, new Date(slaStartedAt).getTime());
-        if (overrideMs !== null) durationMs = overrideMs;
         // dept_sla_started_at resets to NOW() on every department handoff,
         // including a RETURN to a dept that already burned part of its SLA
         // budget on an earlier visit (dept_sla_log[dept].elapsed_ms -- the
@@ -5644,6 +5556,7 @@ function formatIssue(issue: any) {
     resolvedAt: issue.resolvedAt ? new Date(issue.resolvedAt).toISOString() : null,
     position: 0,
     current_department: issue.current_department ?? null,
+    original_dept: issue.original_dept ?? null,
     department_assignee_id: issue.department_assignee_id ?? null,
     dept_sla_started_at: (issue as any).dept_sla_started_at ? new Date((issue as any).dept_sla_started_at).toISOString() : null,
     dept_sla_log: (issue as any).dept_sla_log ?? {},
@@ -8393,7 +8306,7 @@ async function _handleJiraPgApi(
                   i."createdAt", i."updatedAt", i."resolvedAt", i.dept_sla_started_at, i.jira_sla_breached, i.sla_waivers,
                   d.closed_at, d.dept_name,
                   s.name AS status_name, s.color AS status_color, s.category AS status_category,
-                  i.dept_sla_log, i.dept_assignees, i.dept_statuses,
+                  i.dept_sla_log, i.dept_assignees, i.dept_statuses, i.original_dept,
                   CONCAT(a."firstName",' ',a."lastName") AS assignee_name, a."avatarUrl" AS assignee_avatar,
                   a.id AS assignee_id
            FROM dedup d
@@ -9396,7 +9309,7 @@ async function _handleJiraPgApi(
         const issueKeys = issues.map((i: any) => i.key);
         if (issueKeys.length) {
           const deptRows = await pool.query(
-            `SELECT key, current_department, department_assignee_id, dept_sla_started_at, dept_sla_log, dept_assignees, dept_statuses, cf_key, jira_assignee_name, jira_reporter_name, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, sla_waivers, sla_snapshot FROM issues WHERE key = ANY($1::text[])`,
+            `SELECT key, current_department, original_dept, department_assignee_id, dept_sla_started_at, dept_sla_log, dept_assignees, dept_statuses, cf_key, jira_assignee_name, jira_reporter_name, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, sla_waivers, sla_snapshot FROM issues WHERE key = ANY($1::text[])`,
             [issueKeys]
           );
           for (const row of deptRows.rows) {
@@ -9418,7 +9331,7 @@ async function _handleJiraPgApi(
             // frozen resolved-ticket verdict and would keep recomputing live
             // from whatever sla_definitions currently says, same bug this
             // column exists to fix.
-            deptMap[row.key] = { current_department: row.current_department, department_assignee_id: row.department_assignee_id, dept_sla_started_at: row.dept_sla_started_at, dept_sla_log: row.dept_sla_log, dept_assignees: row.dept_assignees, dept_statuses: row.dept_statuses, cf_key: row.cf_key, jira_assignee_name: row.jira_assignee_name, jira_reporter_name: row.jira_reporter_name, jira_sla_breached: row.jira_sla_breached, jira_sla_due_at: row.jira_sla_due_at, jira_sla_start_at: row.jira_sla_start_at, sla_waivers: row.sla_waivers, sla_snapshot: row.sla_snapshot };
+            deptMap[row.key] = { current_department: row.current_department, original_dept: row.original_dept, department_assignee_id: row.department_assignee_id, dept_sla_started_at: row.dept_sla_started_at, dept_sla_log: row.dept_sla_log, dept_assignees: row.dept_assignees, dept_statuses: row.dept_statuses, cf_key: row.cf_key, jira_assignee_name: row.jira_assignee_name, jira_reporter_name: row.jira_reporter_name, jira_sla_breached: row.jira_sla_breached, jira_sla_due_at: row.jira_sla_due_at, jira_sla_start_at: row.jira_sla_start_at, sla_waivers: row.sla_waivers, sla_snapshot: row.sla_snapshot };
           }
         }
       } catch { /* ignore */ }
@@ -10766,7 +10679,7 @@ async function _handleJiraPgApi(
           const lightCapIdx = lightParams.length + 1;
           lightParams.push(Math.min(deptCandidateCount, SLA_PREFILTER_CAP));
           const lightRows = await pool.query(
-            `SELECT i.id, i.priority, i."createdAt", i."dueDate", i."spaceId", i.current_department,
+            `SELECT i.id, i.priority, i.type, i.original_dept, i."createdAt", i."dueDate", i."spaceId", i.current_department,
                     i.dept_statuses, i.jira_sla_breached, i.dept_sla_started_at, i.dept_sla_log, i.sla_waivers,
                     i.sla_snapshot,
                     s.name AS status_name, s.category AS status_category
@@ -11215,6 +11128,7 @@ async function _handleJiraPgApi(
           projectManager: row.projectManager, projectPool: row.projectPool, infraIssueType: row.infraIssueType,
           ticketCategory: row.ticketCategory,
           current_department: row.current_department,
+          original_dept: row.original_dept,
           dept_statuses: row.dept_statuses || {},
           dept_assignees: row.dept_assignees || {},
           dept_sla_started_at: row.dept_sla_started_at,
@@ -13789,11 +13703,15 @@ async function _handleJiraPgApi(
     // department has already burned) -- skipped when the ticket is already
     // done (nothing left to be "due" for) or when this same request ALSO
     // explicitly set dueDate itself (an explicit manual value wins).
-    if (body.priority !== undefined && body.priority !== issue.priority && body.dueDate === undefined) {
+    // Work type changes the goal too for Pre-Sales-Team (hours by category),
+    // so a corrected category recomputes Due Date the same way.
+    const priorityChanged = body.priority !== undefined && body.priority !== issue.priority;
+    const typeChanged = body.type !== undefined && body.type !== issue.type;
+    if ((priorityChanged || typeChanged) && body.dueDate === undefined) {
       try {
         const currentStatusObj = (issue.space?.statuses ?? []).find((s: any) => s.id === issue.statusId);
         if (currentStatusObj?.category !== 'done') {
-          const priRow = await pool.query(`SELECT current_department, dept_sla_log FROM issues WHERE id=$1`, [issue.id]);
+          const priRow = await pool.query(`SELECT current_department, dept_sla_log, COALESCE(original_dept, current_department) AS origin_dept FROM issues WHERE id=$1`, [issue.id]);
           const dept: string = priRow.rows[0]?.current_department || '';
           const slaLog: Record<string, any> = priRow.rows[0]?.dept_sla_log || {};
           const priorElapsedMs = dept ? (deptMapGet(slaLog, dept)?.elapsed_ms || 0) : 0;
@@ -13805,8 +13723,13 @@ async function _handleJiraPgApi(
           let computedDueDate: Date | null = null;
           const nowTs = new Date();
           for (const policy of applicable) {
-            const durationMs = computeSlaGoalDurationMs(policy, String(body.priority).toLowerCase());
-            const remainingMs = Math.max(0, durationMs - priorElapsedMs);
+            const goal = resolveSlaGoal(policy, {
+              priority: String(body.priority ?? issue.priority ?? 'medium'),
+              type: String(body.type ?? issue.type ?? ''),
+              originDept: priRow.rows[0]?.origin_dept,
+            });
+            if (!goal) continue;
+            const remainingMs = Math.max(0, goal.durationMs - priorElapsedMs);
             const candidate = new Date(nowTs.getTime() + remainingMs);
             if (!computedDueDate || candidate < computedDueDate) computedDueDate = candidate;
           }
@@ -15048,7 +14971,7 @@ async function _handleJiraPgApi(
     // them in the same way the GET /issues/:key handler already does.
     try {
       const r = await pool.query(
-        `SELECT current_department, dept_sla_started_at, dept_sla_log, "resolvedAt", sla_waivers FROM issues WHERE id=$1`,
+        `SELECT current_department, original_dept, dept_sla_started_at, dept_sla_log, "resolvedAt", sla_waivers FROM issues WHERE id=$1`,
         [updated.id]
       );
       Object.assign(updated as any, r.rows[0] || {});
@@ -20602,7 +20525,16 @@ async function _handleJiraPgApi(
         if (body.startCondition !== undefined) { sets.push(`"startCondition"=$${idx++}`);   vals.push(body.startCondition ? String(body.startCondition) : null); }
         if (body.pauseStatuses  !== undefined) { sets.push(`"pauseStatuses"=$${idx++}::jsonb`); vals.push(JSON.stringify(Array.isArray(body.pauseStatuses) ? body.pauseStatuses : [])); }
         if (body.stopCondition  !== undefined) { sets.push(`"stopCondition"=$${idx++}`);    vals.push(body.stopCondition ? String(body.stopCondition) : null); }
-        if (body.goals          !== undefined) { sets.push(`goals=$${idx++}::jsonb`);       vals.push(JSON.stringify(Array.isArray(body.goals) ? body.goals : [])); }
+        if (body.goals          !== undefined) {
+          // The SLA editors only understand priority/flat goals and rebuild the
+          // whole array on save. Carry the work-type (Pre-Sales-Team) and
+          // origin-dept (Dev on Pre-Sales tickets) rules across so editing a
+          // policy in the UI can never silently erase them.
+          const existing = await pool.query(`SELECT goals FROM sla_definitions WHERE id=$1`, [slaId]).catch(() => ({ rows: [] as any[] }));
+          const goals = preserveSpecialGoals(existing.rows[0]?.goals, Array.isArray(body.goals) ? body.goals : []);
+          sets.push(`goals=$${idx++}::jsonb`);
+          vals.push(JSON.stringify(goals));
+        }
         if (body.dept_name      !== undefined) { sets.push(`dept_name=$${idx++}`);          vals.push(body.dept_name ? String(body.dept_name) : null); }
         vals.push(slaId);
         const result = await pool.query(

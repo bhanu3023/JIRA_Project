@@ -8,6 +8,7 @@ import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { typeIcons, getInitials, getIssueStatus, getEffectiveIssueStatus, timeAgo, formatJiraDateTime, resolveStatusColor, getDeptColor, buildMentionHtml } from '@/lib/utils';
 import CommentReactions from '@/components/ui/CommentReactions';
+import { resolveSlaGoal } from '@/lib/sla-goal';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import { trackRecentItem } from '@/lib/recent-items';
 import { PriorityIcon, getPriorityMeta, PRIORITIES, getSelectablePriorities } from '@/components/ui/PriorityIcon';
@@ -999,26 +1000,14 @@ function SpaceDetailContent() {
 
               if (!matchedPolicy) return;
 
-              // Replicate computeIssueSLAs duration logic from jira-dev-mock.ts
-              let durationMs = 8 * 60 * 60 * 1000; // default 8h
-              for (const goal of (matchedPolicy.goals || [])) {
-                if (goal.isPriorityGroup && goal.priorityRows) {
-                  const row = (goal.priorityRows as any[]).find((r: any) => r.priority?.toLowerCase() === priority);
-                  if (row?.timeValue) {
-                    const val = parseFloat(row.timeValue);
-                    const unit = (row.timeUnit || 'hours').toLowerCase();
-                    durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-                    break;
-                  }
-                } else if (goal.timeValue) {
-                  const val = parseFloat(goal.timeValue);
-                  const unit = (goal.timeUnit || 'hours').toLowerCase();
-                  durationMs = unit === 'minutes' ? val * 60_000 : unit === 'days' ? val * 86_400_000 : val * 3_600_000;
-                  break;
-                }
-              }
+              const goal = resolveSlaGoal(matchedPolicy, {
+                priority,
+                type: (issue as any).type,
+                originDept: (issue as any).original_dept || null,
+              });
+              if (!goal) { m[cc.fieldId] = 'No'; return; }
               const startedAt = (issue as any).createdAt || new Date().toISOString();
-              const dueTime = new Date(new Date(startedAt).getTime() + durationMs);
+              const dueTime = new Date(new Date(startedAt).getTime() + goal.durationMs);
               const isBreached = !isResolved && dueTime < now;
               m[cc.fieldId] = isBreached ? 'Yes' : 'No';
             });
