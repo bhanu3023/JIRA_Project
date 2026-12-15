@@ -67,14 +67,25 @@ interface SavedFilter {
   createdAt: string; updatedAt: string;
 }
 
-const ISSUE_TYPES = ['bug', 'task', 'subtask', 'demo', 'poc', 'technical_discussion', 'security_assessment', 'technical_assistance'];
+const ISSUE_TYPES = [
+  'bug', 'task', 'subtask',
+  'demo', 'technical_discussion', 'poc', 'security_assessment_enterprise', 'security_assessment_smb',
+  'rfp_rfq', 'feasibility_check', 'internal_presales_request',
+  // No longer offered when creating a ticket, but older tickets still have them.
+  'security_assessment', 'technical_assistance',
+];
 const TYPE_LABELS: Record<string, string> = {
   bug: 'Bug', task: 'Task', subtask: 'Subtask',
   // Pre-Sales-Team's own work types -- weren't filterable here at all before,
   // even though they've been a real, selectable value on every Pre-Sales-Team
   // ticket's type field since that queue got its own work-type list.
-  demo: 'Demo', poc: 'POC', technical_discussion: 'Technical Discussion',
-  security_assessment: 'Security assessment', technical_assistance: 'Technical assistance',
+  demo: 'Demo', technical_discussion: 'Technical Discussions', poc: 'POC',
+  security_assessment_enterprise: 'Security Assessment (Enterprise)',
+  security_assessment_smb: 'Security Assessment (SMB)',
+  rfp_rfq: 'RFP / RFQ',
+  feasibility_check: 'Feasibility Check (New Combination / Existing Code Changes)',
+  internal_presales_request: 'Internal Presales Requests',
+  security_assessment: 'Security assessment (old)', technical_assistance: 'Technical assistance (old)',
 };
 // Highest removed per explicit request -- every ticket that had it was
 // bulk-converted to High (3,146 confirmed system-wide), and it's no

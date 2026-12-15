@@ -2244,11 +2244,14 @@ export default function IssueDetailPage() {
       ]
     : isPreSalesTeamDept
     ? [
-        { value: 'demo',                 label: 'Demo' },
-        { value: 'poc',                  label: 'POC' },
-        { value: 'technical_discussion', label: 'Technical Discussion' },
-        { value: 'security_assessment',  label: 'Security assessment' },
-        { value: 'technical_assistance', label: 'Technical assistance' },
+        { value: 'demo',                            label: 'Demo' },
+        { value: 'technical_discussion',            label: 'Technical Discussions' },
+        { value: 'poc',                             label: 'POC' },
+        { value: 'security_assessment_enterprise',  label: 'Security Assessment (Enterprise)' },
+        { value: 'security_assessment_smb',         label: 'Security Assessment (SMB)' },
+        { value: 'rfp_rfq',                         label: 'RFP / RFQ' },
+        { value: 'feasibility_check',               label: 'Feasibility Check (New Combination / Existing Code Changes)' },
+        { value: 'internal_presales_request',       label: 'Internal Presales Requests' },
       ]
     : [
         { value: 'epic',            label: 'Epic' },
@@ -2291,7 +2294,7 @@ export default function IssueDetailPage() {
               <ChevronDown size={11} className="text-gray-400" />
             </button>
             {showTypeDropdown && (
-              <Dropdown onClose={() => setShowTypeDropdown(false)} width="w-44" align="left-0">
+              <Dropdown onClose={() => setShowTypeDropdown(false)} width={isPreSalesTeamDept ? 'w-80' : 'w-44'} align="left-0">
                 {issueTypes.map(it => (
                   <button key={it.value} onClick={() => handleTypeChange(it.value)}
                     className={`w-full flex items-center gap-2 px-3 py-2.5 text-sm hover:bg-gray-50 transition-colors ${issue.type === it.value ? 'bg-indigo-50 text-indigo-700' : 'text-gray-700'}`}>

@@ -164,12 +164,17 @@ const WORK_TYPES = [
 // (a demo, a POC, a security assessment, ...), not engineering work, so
 // the generic Task/Bug/Sub-task/Service Request set doesn't fit. Every
 // other queue keeps the normal WORK_TYPES list unchanged.
+// Older tickets may still carry security_assessment / technical_assistance;
+// those are no longer offered here but still display (see TYPE_META).
 const PRESALES_TEAM_WORK_TYPES = [
-  { value: 'demo',                  label: 'Demo' },
-  { value: 'poc',                   label: 'POC' },
-  { value: 'technical_discussion',  label: 'Technical Discussion' },
-  { value: 'security_assessment',   label: 'Security assessment' },
-  { value: 'technical_assistance',  label: 'Technical assistance' },
+  { value: 'demo',                            label: 'Demo' },
+  { value: 'technical_discussion',            label: 'Technical Discussions' },
+  { value: 'poc',                             label: 'POC' },
+  { value: 'security_assessment_enterprise',  label: 'Security Assessment (Enterprise)' },
+  { value: 'security_assessment_smb',         label: 'Security Assessment (SMB)' },
+  { value: 'rfp_rfq',                         label: 'RFP / RFQ' },
+  { value: 'feasibility_check',               label: 'Feasibility Check (New Combination / Existing Code Changes)' },
+  { value: 'internal_presales_request',       label: 'Internal Presales Requests' },
 ];
 
 const COMBINATION_OPTIONS = [

@@ -12,11 +12,18 @@ export const TYPE_META: Record<string, { color: string; bg: string; label: strin
   // generic blue-checkmark icon (TypeSVG's default case), so all five
   // looked identical in the type dropdown with no way to tell them apart
   // at a glance.
-  demo:                 { color: '#00A3BF', bg: '#00A3BF', label: 'Demo'                 },
-  poc:                  { color: '#8777D9', bg: '#8777D9', label: 'POC'                  },
-  technical_discussion: { color: '#2684FF', bg: '#2684FF', label: 'Technical Discussion' },
-  security_assessment:  { color: '#DE350B', bg: '#DE350B', label: 'Security assessment'  },
-  technical_assistance: { color: '#57D9A3', bg: '#57D9A3', label: 'Technical assistance' },
+  demo:                           { color: '#00A3BF', bg: '#00A3BF', label: 'Demo' },
+  poc:                            { color: '#8777D9', bg: '#8777D9', label: 'POC' },
+  technical_discussion:           { color: '#2684FF', bg: '#2684FF', label: 'Technical Discussions' },
+  security_assessment_enterprise: { color: '#DE350B', bg: '#DE350B', label: 'Security Assessment (Enterprise)' },
+  security_assessment_smb:        { color: '#FF8B00', bg: '#FF8B00', label: 'Security Assessment (SMB)' },
+  rfp_rfq:                        { color: '#0052CC', bg: '#0052CC', label: 'RFP / RFQ' },
+  feasibility_check:              { color: '#00875A', bg: '#00875A', label: 'Feasibility Check (New Combination / Existing Code Changes)' },
+  internal_presales_request:      { color: '#5E6C84', bg: '#5E6C84', label: 'Internal Presales Requests' },
+  // No longer offered when creating a ticket; kept so older tickets still
+  // show the right name and icon.
+  security_assessment:            { color: '#DE350B', bg: '#DE350B', label: 'Security assessment' },
+  technical_assistance:           { color: '#57D9A3', bg: '#57D9A3', label: 'Technical assistance' },
 };
 
 /** Jira-style SVG icon — returns the inner <path/><circle/> etc. elements */
@@ -146,7 +153,51 @@ function TypeSVG({ type, size }: { type: string; size: number }) {
     );
   }
 
-  if (t === 'security_assessment') {
+  if (t === 'security_assessment_smb') {
+    // Smaller shield, orange -- distinguishes SMB from Enterprise at a glance
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+        <rect width="16" height="16" rx="3" fill="#FF8B00"/>
+        <path d="M8 4.3L11.3 5.5V8C11.3 10 9.9 11.5 8 12C6.1 11.5 4.7 10 4.7 8V5.5L8 4.3Z" stroke="white" strokeWidth="1.3" fill="none" strokeLinejoin="round"/>
+        <path d="M6.6 8L7.6 9L9.5 7" stroke="white" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
+    );
+  }
+
+  if (t === 'rfp_rfq') {
+    // Document with lines
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+        <rect width="16" height="16" rx="3" fill="#0052CC"/>
+        <path d="M5 3H9.5L11.5 5V13H5V3Z" stroke="white" strokeWidth="1.2" fill="none" strokeLinejoin="round"/>
+        <path d="M6.5 7H10M6.5 9H10M6.5 11H8.8" stroke="white" strokeWidth="1.1" strokeLinecap="round"/>
+      </svg>
+    );
+  }
+
+  if (t === 'feasibility_check') {
+    // Magnifying glass
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+        <rect width="16" height="16" rx="3" fill="#00875A"/>
+        <circle cx="7" cy="7" r="3.2" stroke="white" strokeWidth="1.4" fill="none"/>
+        <path d="M9.4 9.4L12.5 12.5" stroke="white" strokeWidth="1.6" strokeLinecap="round"/>
+      </svg>
+    );
+  }
+
+  if (t === 'internal_presales_request') {
+    // Inbox tray
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+        <rect width="16" height="16" rx="3" fill="#5E6C84"/>
+        <path d="M3.5 8.5L5 4H11L12.5 8.5V12H3.5V8.5Z" stroke="white" strokeWidth="1.2" fill="none" strokeLinejoin="round"/>
+        <path d="M3.5 8.5H6.3L7 9.8H9L9.7 8.5H12.5" stroke="white" strokeWidth="1.2" fill="none" strokeLinejoin="round"/>
+      </svg>
+    );
+  }
+
+  if (t === 'security_assessment' || t === 'security_assessment_enterprise') {
     // Shield with a checkmark
     return (
       <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
