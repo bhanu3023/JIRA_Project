@@ -328,12 +328,25 @@ export default function DashboardPage() {
 
       {/* Page header */}
       <div className="flex items-center justify-between pb-1">
-        <div>
-          <h1 className="text-[22px] font-semibold text-jira-dark">
-            <span className="text-blue-600">{greeting},</span>{' '}
-            {user?.firstName} {user?.lastName}
-          </h1>
-          <p className="mt-0.5 text-[13px] text-gray-500">Have a productive day!</p>
+        <div className="flex items-center gap-3.5">
+          <div
+            aria-hidden="true"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white shadow-sm ring-4 ring-indigo-50"
+            style={{ background: 'linear-gradient(135deg, #4f46e5, #2563eb)' }}
+          >
+            {`${user?.firstName?.[0] ?? ''}${user?.lastName?.[0] ?? ''}`.toUpperCase() || '?'}
+          </div>
+          <div>
+            <p className="text-[12px] font-medium uppercase tracking-[0.08em] text-gray-400">
+              {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+            </p>
+            <h1 className="mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-gray-900">
+              {greeting}, <span className="text-indigo-600">{user?.firstName}</span>
+            </h1>
+            <p className="mt-0.5 text-[13px] text-gray-500">
+              {hour < 12 ? 'Here is what needs your attention today.' : hour < 18 ? 'Here is where your tickets stand this afternoon.' : 'Here is where things stand before you wrap up.'}
+            </p>
+          </div>
         </div>
         {user?.role === 'admin' && (
           <div className="flex items-center gap-2">
