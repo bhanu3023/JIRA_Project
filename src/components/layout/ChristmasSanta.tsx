@@ -1,14 +1,13 @@
 'use client';
 
-// Santa in his sleigh, pulled by two reindeer, flying back and forth along
-// the bottom of the screen during the festive season and dropping presents
+// Santa in his sleigh, pulled by two reindeer, flying along the bottom of
+// the screen -- off one edge and back in from the other -- during the festive season and dropping presents
 // from the back of the sleigh as he goes. Drag the sleigh anywhere: the
 // moment it's let go it keeps flying, gliding back down to the bottom.
 // The small x (on hover) hides it until the page is reloaded.
 // Pure SVG + CSS, no image assets.
 import { useEffect, useRef, useState } from 'react';
 import { useFestive } from '@/lib/festive';
-import { TREE_W } from '@/components/layout/ChristmasTrees';
 
 // Where the close button used to remember "hidden for the season"; only
 // cleared now, so anyone who hid Santa before sees him again.
@@ -132,7 +131,6 @@ export default function ChristmasSanta() {
   const festive = useFestive();
   const [notHidden, setNotHidden] = useState(true);
   const visible = festive && notHidden;
-  const [facing, setFacing] = useState<1 | -1>(-1);   // 1 = flying right
   const [dragging, setDragging] = useState(false);
   const [greeting, setGreeting] = useState(false);
   const [gifts, setGifts] = useState<Gift[]>([]);
@@ -151,9 +149,14 @@ export default function ChristmasSanta() {
     if (!visible) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const s = st.current;
-    // Flies between the two corner trees (ChristmasTrees), turning at each.
-    const minX = TREE_W + 4;
-    const bounds = () => ({ maxX: Math.max(minX, window.innerWidth - W - TREE_W - 4), homeY: window.innerHeight - H - GROUND });
+    // Flies off one edge of the screen and comes back in from the other,
+    // always in the same direction. (Reduced motion: parked at the right.)
+    const bounds = () => ({ maxX: Math.max(0, window.innerWidth - W - 112), homeY: window.innerHeight - H - GROUND });
+    const advance = (dt: number) => {
+      s.x += s.dir * SPEED * dt;
+      if (s.dir === -1 && s.x < -W - 10) s.x = window.innerWidth + 10;
+      else if (s.dir === 1 && s.x > window.innerWidth + 10) s.x = -W - 10;
+    };
     if (!s.ready) {
       const { maxX, homeY } = bounds();
       s.x = maxX; s.y = homeY; s.ready = true;
@@ -168,20 +171,14 @@ export default function ChristmasSanta() {
         if (reduced) {
           s.x = maxX; s.y = homeY;
         } else {
-          s.x += s.dir * SPEED * dt;
-          if (s.x <= minX) { s.x = minX; s.dir = 1; setFacing(1); }
-          else if (s.x >= maxX) { s.x = maxX; s.dir = -1; setFacing(-1); }
+          advance(dt);
           s.y = homeY + Math.sin(now / 320) * 3;
         }
       } else if (s.mode === 'return') {
-        // Keeps flying straight away while it glides back down. Dropped past
-        // a tree, it turns and flies back in rather than jumping.
-        if (s.x < minX && s.dir !== 1) { s.dir = 1; setFacing(1); }
-        else if (s.x > maxX && s.dir !== -1) { s.dir = -1; setFacing(-1); }
-        if (!reduced) s.x += s.dir * SPEED * dt;
+        // Keeps flying straight away while it glides back down.
+        if (!reduced) advance(dt);
         s.y += (homeY - s.y) * Math.min(1, dt * RETURN_RATE);
-        const inRange = s.x >= minX && s.x <= maxX;
-        if (Math.abs(homeY - s.y) < 1.5 && (inRange || reduced)) { s.y = homeY; s.mode = 'fly'; }
+        if (Math.abs(homeY - s.y) < 1.5) { s.y = homeY; s.mode = 'fly'; }
       }
       if (sleighRef.current) sleighRef.current.style.transform = `translate(${s.x}px, ${s.y}px)`;
       raf = requestAnimationFrame(tick);
@@ -191,6 +188,7 @@ export default function ChristmasSanta() {
     // Presents drop from the back of the sleigh while it flies.
     const drop = reduced ? null : setInterval(() => {
       if (s.mode !== 'fly' || document.hidden) return;
+      if (s.x < -20 || s.x > window.innerWidth - W + 20) return; // off screen
       const rearX = s.dir === 1 ? s.x + 14 : s.x + W - 30;
       const startY = s.y + 40;
       const colors = GIFT_COLORS[giftId.current % GIFT_COLORS.length];
@@ -299,7 +297,7 @@ export default function ChristmasSanta() {
           </button>
         )}
         {/* Drawn facing right; mirrored when flying left. */}
-        <div className="sleigh-moving" style={{ transform: facing === -1 ? 'scaleX(-1)' : undefined }}>
+        <div className="sleigh-moving" style={{ transform: st.current.dir === -1 ? 'scaleX(-1)' : undefined }}>
           <SleighSvg />
         </div>
       </div>

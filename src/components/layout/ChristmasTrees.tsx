@@ -2,10 +2,11 @@
 
 // A decorated Christmas tree standing in each bottom corner of the screen
 // during the festive season: a glowing star, tinsel, twinkling ornaments and
-// presents underneath. Purely decorative -- clicks pass straight through to
-// the page. Follows the same season and profile-menu switch as the lights,
-// snow and Santa (lib/festive). Santa's sleigh turns around at the trees
-// (TREE_W is shared with ChristmasSanta).
+// presents underneath. Click a tree and it tells a dad joke in a speech
+// bubble -- a different one each click, not repeating until all have been
+// told. Follows the same season and profile-menu switch as the lights, snow
+// and Santa (lib/festive).
+import { useEffect, useRef, useState } from 'react';
 import { useFestive } from '@/lib/festive';
 
 export const TREE_W = 104;
@@ -16,8 +17,61 @@ const CSS = `
 .xtree-star  { animation: xtree-glow 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
 @keyframes xtree-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes xtree-glow { 0%, 100% { transform: scale(1); filter: drop-shadow(0 0 2px #fde68a); } 50% { transform: scale(1.12); filter: drop-shadow(0 0 7px #facc15); } }
-@media (prefers-reduced-motion: reduce) { .xtree-light, .xtree-star { animation: none; } }
+@keyframes xtree-bubble { from { opacity: 0; transform: translateY(6px) scale(0.92); } to { opacity: 1; transform: none; } }
+.xtree-bubble { animation: xtree-bubble 0.22s ease-out both; }
+@media (prefers-reduced-motion: reduce) { .xtree-light, .xtree-star, .xtree-bubble { animation: none; } }
 `;
+
+const JOKES = [
+  'What do you call an elf who sings? A wrapper.',
+  'Why did the Christmas tree go to the barber? It needed to be trimmed.',
+  'What do snowmen eat for breakfast? Frosted Flakes.',
+  'Why is Santa so good at karate? He has a black belt.',
+  'What do you call Santa’s helpers? Subordinate clauses.',
+  'How does a snowman get around? He rides an icicle.',
+  'Why was the snowman looking through the carrots? He was picking his nose.',
+  'What do reindeer hang on their trees? Horn-aments.',
+  'What did one Christmas tree say to the other? Lighten up!',
+  'Why don’t Christmas trees knit? They always drop their needles.',
+  'What do you get if you cross a snowman with a vampire? Frostbite.',
+  'Why did Santa’s helper see the doctor? Low elf-esteem.',
+  'What’s every elf’s favourite music? Wrap.',
+  'What do you call a broke Santa? Saint Nickel-less.',
+  'Why did the turkey join the band? It had the drumsticks.',
+  'How do you know Santa is good at maths? He’s always counting his elves.',
+  'What do you call a reindeer with no eyes? No idea.',
+  'What did the stamp say to the Christmas card? Stick with me and we’ll go places.',
+  'What do you call a cat on the beach at Christmas? Sandy Claws.',
+  'Where do snowmen keep their money? In a snow bank.',
+  'I only know 25 letters of the alphabet. I don’t know Y.',
+  'I’m reading a book about anti-gravity. It’s impossible to put down.',
+  'Why don’t skeletons fight each other? They don’t have the guts.',
+  'I used to hate facial hair, but then it grew on me.',
+  'Why did the scarecrow win an award? He was outstanding in his field.',
+  'What do you call a fake noodle? An impasta.',
+  'Why couldn’t the bicycle stand up? It was two tired.',
+  'I would tell you a UDP joke, but you might not get it.',
+  'Why do programmers prefer dark mode? Because light attracts bugs.',
+  'Why did the ticket go to therapy? It had too many unresolved issues.',
+];
+const BUBBLE_MS = 7000;
+
+// Deals jokes in a shuffled order, reshuffling once all have been told (and
+// never repeating the last joke across a reshuffle).
+function useJokeDeck() {
+  const deck = useRef<number[]>([]);
+  const lastJoke = useRef(-1);
+  return () => {
+    if (!deck.current.length) {
+      const order = JOKES.map((_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      if (order[order.length - 1] === lastJoke.current) order.unshift(order.pop()!);
+      deck.current = order;
+    }
+    lastJoke.current = deck.current.pop()!;
+    return JOKES[lastJoke.current];
+  };
+}
 
 const LIGHTS: [number, number, string][] = [
   [52, 36, '#ef4444'], [44, 50, '#3b82f6'], [60, 52, '#facc15'],
@@ -62,14 +116,55 @@ function TreeSvg({ mirror }: { mirror?: boolean }) {
   );
 }
 
+type Bubble = { side: 'left' | 'right'; text: string; n: number };
+
 export default function ChristmasTrees() {
   const festive = useFestive();
+  const nextJoke = useJokeDeck();
+  const [bubble, setBubble] = useState<Bubble | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+
   if (!festive) return null;
+
+  const tell = (side: 'left' | 'right') => {
+    const text = nextJoke();
+    setBubble((b) => ({ side, text, n: (b?.n || 0) + 1 }));
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setBubble(null), BUBBLE_MS);
+  };
+
+  const tree = (side: 'left' | 'right') => (
+    <button
+      type="button"
+      onClick={() => tell(side)}
+      title="Click me for a dad joke"
+      aria-label="Tell me a dad joke"
+      className={`fixed bottom-0 z-30 cursor-pointer select-none border-0 bg-transparent p-0 transition-transform hover:scale-105 active:scale-95 ${side === 'left' ? 'left-1 origin-bottom-left' : 'right-1 origin-bottom-right'}`}
+    >
+      <TreeSvg mirror={side === 'right'} />
+    </button>
+  );
+
   return (
     <>
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
-      <div className="pointer-events-none fixed bottom-0 left-1 z-30 select-none"><TreeSvg /></div>
-      <div className="pointer-events-none fixed bottom-0 right-1 z-30 select-none"><TreeSvg mirror /></div>
+      {tree('left')}
+      {tree('right')}
+      {bubble && (
+        <div
+          key={bubble.n}
+          role="status"
+          onClick={() => setBubble(null)}
+          className={`xtree-bubble fixed z-50 max-w-[260px] cursor-pointer rounded-2xl bg-white px-3.5 py-2.5 text-[13px] font-medium leading-snug text-gray-800 shadow-lg ring-1 ring-green-200 ${bubble.side === 'left' ? 'left-3 origin-bottom-left' : 'right-3 origin-bottom-right'}`}
+          style={{ bottom: TREE_H + 8 }}
+        >
+          <span className="mr-1">🎄</span>{bubble.text}
+          {/* tail pointing down at the tree */}
+          <span className={`absolute -bottom-1.5 h-3 w-3 rotate-45 bg-white ring-1 ring-green-200 [clip-path:polygon(100%_0,100%_100%,0_100%)] ${bubble.side === 'left' ? 'left-10' : 'right-10'}`} />
+        </div>
+      )}
     </>
   );
 }
