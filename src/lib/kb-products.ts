@@ -5,7 +5,9 @@ export const KB_PRODUCTS = [
   { key: 'message', label: 'Message' },
   { key: 'email', label: 'Email' },
   { key: 'ai_governance', label: 'AI Governance' },
-  { key: 'migrate_ai', label: 'Migrate AI' },
+  // Was "Migrate AI"; the key stays so articles already filed keep it.
+  { key: 'migrate_ai', label: 'Agentic Migration' },
+  { key: 'agents_migration', label: 'Agents Migration' },
 ] as const;
 
 export type KbProduct = (typeof KB_PRODUCTS)[number]['key'];
