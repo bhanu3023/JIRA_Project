@@ -5825,14 +5825,24 @@ function queueUpdatedDeptMatchSql(memberIdx: number | null, deptDoneClause: stri
 }
 // Who a ticket "belongs to" for Queue: $2 + Assignee: the person who held it
 // in $2 -- the frozen per-dept assignee snapshot once it has moved on (or
-// while unassigned), the reporter when it moved on with no snapshot at all,
-// otherwise the current assignee. One owner per ticket.
+// while unassigned); when it moved on with no snapshot at all, the most
+// recent person with a worked-on record in $2, else the reporter; otherwise
+// the current assignee. One owner per ticket.
+//
+// This is exactly the person GET /issues' Queue view shows in its Assignee
+// column (the assigneeOverride logic there) -- the two must stay identical,
+// or filtering by a person stops matching filtering the exported Assignee
+// column, and per-person counts stop adding up to the queue total.
 function queueDeptOwnerSql(): string {
   const snapIdSql = `(SELECT ds.v->>'id' FROM jsonb_each(COALESCE(i.dept_assignees, '{}'::jsonb)) ds(k, v) WHERE LOWER(ds.k) = LOWER($2) AND jsonb_typeof(ds.v) = 'object' LIMIT 1)`;
   const snapExistsSql = `EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(i.dept_assignees, '{}'::jsonb)) dk WHERE LOWER(dk) = LOWER($2))`;
   const movedSql = `LOWER(COALESCE(i.current_department, '')) != LOWER($2)`;
+  const lastWorkerSql = `(SELECT ow.user_id FROM user_worked_on_tickets ow JOIN users owu ON owu.id = ow.user_id
+                WHERE ow.issue_id = i.id AND LOWER(ow.dept) = LOWER($2)
+                ORDER BY ow.worked_at DESC NULLS LAST, ow.user_id COLLATE "C" LIMIT 1)`;
   return `(CASE
               WHEN (${movedSql} OR i."assigneeId" IS NULL) AND NULLIF(${snapIdSql}, '') IS NOT NULL THEN ${snapIdSql}
+              WHEN ${movedSql} AND NOT ${snapExistsSql} AND ${lastWorkerSql} IS NOT NULL THEN ${lastWorkerSql}
               WHEN ${movedSql} AND NOT ${snapExistsSql} AND i."reporterId" IS NOT NULL THEN i."reporterId"
               ELSE i."assigneeId"
             END)`;
@@ -10245,9 +10255,32 @@ async function _handleJiraPgApi(
       } else if (workedRange && assignees) {
         const ids = assignees.split(',').map((x) => x.trim()).filter(Boolean);
         workedAssigneeIds = await resolveUserIds(ids);
-      } else if ((queueMembersOnlyParam || includeHistoryParam) && assignees) {
-        // By explicit decision (reversing an earlier "one owner per ticket"
-        // rule this same branch used to enforce): a ticket worked by more
+      } else if (queueMembersOnlyParam && !includeHistoryParam && assignees) {
+        // Filters page, Queue + Assignee: one owner per ticket, by explicit
+        // decision (Dec 2026, reversing the shared-credit rule described in
+        // the next branch). A person matches exactly the tickets that show
+        // their name in this queue's Assignee column (queueDeptOwnerSql, the
+        // same owner MBR's per-person numbers use), so every person's count
+        // plus the tickets with no owner adds up to the unfiltered queue
+        // total, and filtering the exported Assignee column in Excel gives
+        // the same numbers. Someone who only handled an earlier stint isn't
+        // counted for that ticket; they're still listed in Worked By.
+        // Problem it fixes: Queue: Infra -- people's counts added up to more
+        // than the queue's own total.
+        const ids = assignees.split(',').map((x) => x.trim()).filter(Boolean);
+        const resolvedIds = await resolveUserIds(ids);
+        if (resolvedIds.length) {
+          deptExtraClauses.push(`${queueDeptOwnerSql()} = ANY($${deptParamIdx}::text[])`);
+          deptExtraParams.push(resolvedIds);
+          deptParamIdx++;
+        } else {
+          assigneeFilterForcedEmpty = true;
+        }
+      } else if (includeHistoryParam && assignees) {
+        // includeHistory callers (no longer the Filters page -- see the
+        // branch above): shared credit. By explicit decision (reversing an
+        // earlier "one owner per ticket" rule this same branch used to
+        // enforce): a ticket worked by more
         // than one person in this queue -- different stints, different
         // assignees -- now shows under EVERY one of them, not just whoever
         // the Assignee column currently displays for the queue. The earlier
@@ -11084,20 +11117,30 @@ async function _handleJiraPgApi(
         // person with zero connection to the ticket's real Dev stint, while
         // Soniya Paladugula had an actual dept=Dev worked-on row).
         const peopleByIssue: Record<string, Map<string, string>> = {};
+        const lastWorkerByIssue: Record<string, { userId: string; at: number }> = {};
         if (rows.rows.length) {
           try {
             const issueIds = rows.rows.map((r: any) => r.id);
             const allWorkedRows = await pool.query(
-              `SELECT DISTINCT w.issue_id, w.user_id, u."firstName", u."lastName"
+              `SELECT w.issue_id, w.user_id, u."firstName", u."lastName", MAX(w.worked_at) AS last_worked_at
                FROM user_worked_on_tickets w
                JOIN users u ON u.id = w.user_id
-               WHERE w.issue_id = ANY($1::text[]) AND LOWER(w.dept) = LOWER($2)${assigneeHistoryReasonSql}`,
+               WHERE w.issue_id = ANY($1::text[]) AND LOWER(w.dept) = LOWER($2)${assigneeHistoryReasonSql}
+               GROUP BY w.issue_id, w.user_id, u."firstName", u."lastName"`,
               [issueIds, deptParam]
             );
             // Keyed by user id so one person is listed once per ticket.
             for (const wr of allWorkedRows.rows) {
               const name = `${wr.firstName || ''} ${wr.lastName || ''}`.trim() || wr.user_id;
               (peopleByIssue[wr.issue_id] ??= new Map()).set(wr.user_id, name);
+              // Most recent worker (latest worked_at, ties by user id) -- the
+              // same pick queueDeptOwnerSql makes, so the Assignee column and
+              // the Assignee filter agree on who owns the ticket.
+              const at = wr.last_worked_at ? new Date(wr.last_worked_at).getTime() : -Infinity;
+              const best = lastWorkerByIssue[wr.issue_id];
+              if (!best || at > best.at || (at === best.at && wr.user_id < best.userId)) {
+                lastWorkerByIssue[wr.issue_id] = { userId: wr.user_id, at };
+              }
             }
             if (queueMembersOnlyParam) {
               for (const row of rows.rows) {
@@ -11264,7 +11307,7 @@ async function _handleJiraPgApi(
               // showed a completely unrelated Migration person's name
               // labeled "in Dev".
               const workedPeople = peopleByIssue[row.id];
-              const workedUserId = workedPeople && workedPeople.size ? Array.from(workedPeople.keys())[0] : null;
+              const workedUserId = lastWorkerByIssue[row.id]?.userId || null;
               const workedInfo = workedUserId ? snapshotUserNames[workedUserId] : null;
               if (workedUserId && workedInfo) {
                 assigneeOverride = { id: workedUserId, firstName: workedInfo.firstName, lastName: workedInfo.lastName, email: workedInfo.email, avatarUrl: workedInfo.avatarUrl || avatarRef(workedUserId, null) };
