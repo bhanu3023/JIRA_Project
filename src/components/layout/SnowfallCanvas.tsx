@@ -6,9 +6,9 @@ import { useFestive } from '@/lib/festive';
 // Fixed, full-viewport snowfall over every route (mounted once in the root
 // layout). pointer-events: none, so it never blocks a click or a drag.
 //
-// Flakes are pre-rendered sprites (a soft dot or a six-armed crystal) with a
-// faint slate edge, so they stay visible on this app's mostly-white pages,
-// where plain white dots disappear. Three depth layers fall at different
+// Flakes are pre-rendered sprites (a soft dot or a six-armed crystal) in a pale
+// ice blue with no outline: plain white disappears on this app's white pages,
+// and a grey edge made them read as dust rings. Three depth layers fall at different
 // speeds and sizes, a slow wind with occasional gusts pushes them sideways,
 // and flakes drift away from the cursor. The loop pauses on a hidden tab, and
 // nothing mounts at all under prefers-reduced-motion.
@@ -24,10 +24,9 @@ function makeDotSprite(px: number): HTMLCanvasElement {
   const g = c.getContext('2d')!;
   const r = px / 2;
   const grad = g.createRadialGradient(r, r, 0, r, r, r);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.55, 'rgba(241,245,249,0.95)');
-  grad.addColorStop(0.8, 'rgba(148,163,184,0.45)');
-  grad.addColorStop(1, 'rgba(148,163,184,0)');
+  grad.addColorStop(0, 'rgba(219,234,254,1)');
+  grad.addColorStop(0.45, 'rgba(191,219,254,0.85)');
+  grad.addColorStop(1, 'rgba(191,219,254,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, px, px);
   return c;
@@ -57,8 +56,8 @@ function makeCrystalSprite(px: number): HTMLCanvasElement {
       g.restore();
     }
   };
-  drawArms('rgba(100,116,139,0.45)', Math.max(2.4, px / 9));
-  drawArms('rgba(255,255,255,0.98)', Math.max(1.2, px / 18));
+  drawArms('rgba(147,197,253,0.55)', Math.max(2.2, px / 10));
+  drawArms('rgba(239,246,255,0.95)', Math.max(1.1, px / 20));
   return c;
 }
 
@@ -97,7 +96,7 @@ export default function SnowfallCanvas() {
         spin: (Math.random() - 0.5) * (crystal ? 1.2 : 0),
         sway: 8 + Math.random() * 18,
         phase: Math.random() * Math.PI * 2,
-        alpha: layer === 0 ? 0.55 : layer === 1 ? 0.8 : 0.9,
+        alpha: layer === 0 ? 0.45 : layer === 1 ? 0.6 : 0.7,
       };
     };
 
@@ -110,7 +109,7 @@ export default function SnowfallCanvas() {
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const target = Math.min(120, Math.max(40, Math.round((width * height) / 17000)));
+      const target = Math.min(70, Math.max(25, Math.round((width * height) / 28000)));
       while (flakes.length < target) flakes.push(spawn(false));
       flakes.length = target;
     };
