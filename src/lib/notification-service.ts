@@ -664,6 +664,84 @@ export async function notifyIssueCreated(issue: {
   );
 }
 
+// Pre-Sales-Team: every new ticket goes to the whole team, not just the
+// assignee, so nobody misses a request while the 2-hour acknowledgement
+// clock is running.
+export async function notifyPresalesTicketCreated(opts: {
+  key: string; cfKey?: string | null; summary: string; spaceKey: string; spaceName: string;
+  categoryLabel: string | null; priority: string; requesterName: string; teamEmails: string[];
+}) {
+  const to = Array.from(new Set(opts.teamEmails.filter(Boolean)));
+  if (!to.length) return;
+  const displayKey = opts.cfKey || opts.key;
+  const inboxEmail = await getInboxEmailForSpace(opts.spaceKey);
+  const category = opts.categoryLabel || 'Not set yet — please set it on the ticket';
+  const html = buildEmailHtml({
+    title:        'New Pre-Sales request',
+    issueKey:     displayKey,
+    issueSummary: opts.summary,
+    spaceKey:     opts.spaceKey,
+    spaceName:    opts.spaceName,
+    eventLabel:   'New Pre-Sales request — acknowledge within 2 hours',
+    eventColor:   '#0052CC',
+    fields: [
+      { label: 'Ticket #',     value: displayKey },
+      { label: 'Category',     value: category },
+      { label: 'Priority',     value: opts.priority, color: PRIORITY_COLOR[opts.priority.toLowerCase()] },
+      { label: 'Requested by', value: opts.requesterName },
+    ],
+    actionUrl: issueUrl(opts.key),
+  });
+  await sendNotification(
+    to,
+    `[${displayKey}] New Pre-Sales request: ${opts.summary}`,
+    html,
+    `New Pre-Sales request ${displayKey}: ${opts.summary}\nCategory: ${category}\nRequested by: ${opts.requesterName}\nPlease acknowledge within 2 hours.\nView: ${issueUrl(opts.key)}`,
+    undefined,
+    inboxEmail || undefined,
+  );
+}
+
+// Pre-Sales-Team: tells the sales rep who raised the request that Presales
+// has picked it up -- who, and when -- with the Presales team copied.
+// Threaded into the rep's original email when the ticket came from one.
+export async function notifyPresalesAcknowledged(opts: {
+  key: string; cfKey?: string | null; summary: string; spaceKey: string; spaceName: string;
+  requesterEmail: string | null; acknowledgedByName: string; acknowledgedAt: Date; teamEmails: string[];
+}) {
+  if (!opts.requesterEmail) return;
+  const displayKey = opts.cfKey || opts.key;
+  const thread = await getTicketThreadInfo(opts.key);
+  const inboxEmail = thread.inboxEmail || await getInboxEmailForSpace(opts.spaceKey);
+  const when = opts.acknowledgedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) + ' IST';
+  const cc = Array.from(new Set(opts.teamEmails.filter((e) => e && e.toLowerCase() !== opts.requesterEmail!.toLowerCase())));
+  const html = buildEmailHtml({
+    title:        'Your Pre-Sales request has been acknowledged',
+    issueKey:     displayKey,
+    issueSummary: opts.summary,
+    spaceKey:     opts.spaceKey,
+    spaceName:    opts.spaceName,
+    eventLabel:   'Acknowledged by Pre-Sales',
+    eventColor:   '#10B981',
+    fields: [
+      { label: 'Ticket #',        value: displayKey },
+      { label: 'Acknowledged by', value: opts.acknowledgedByName },
+      { label: 'Acknowledged at', value: when },
+    ],
+    actionUrl: issueUrl(opts.key),
+  });
+  await sendNotification(
+    [opts.requesterEmail],
+    `[${displayKey}] Acknowledged by Pre-Sales: ${opts.summary}`,
+    html,
+    `Your Pre-Sales request ${displayKey} (${opts.summary}) was acknowledged by ${opts.acknowledgedByName} on ${when}.\nView: ${issueUrl(opts.key)}`,
+    thread.emailthreadid,
+    inboxEmail || undefined,
+    undefined,
+    cc,
+  );
+}
+
 export async function notifyIssueAssigned(issue: {
   key: string; cfKey?: string | null; summary: string; priority: string;
   spaceKey: string; spaceName: string;

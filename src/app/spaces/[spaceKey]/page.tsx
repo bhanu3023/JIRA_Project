@@ -3844,7 +3844,21 @@ function SpaceDetailContent() {
                             : ((currentSpace as any).transitions || []);
                           const validTransitionsForRow = optionTransitions.filter(t => t.fromStatusId === st.id);
                           const validIds = validTransitionsForRow.map(t => t.toStatusId);
-                          const options = validIds.length > 0 ? optionStatuses.filter(s => validIds.includes(s.id)) : optionStatuses.filter(s => s.id !== st.id);
+                          // Same Pre-Sales-Team rules as the ticket page (and the
+                          // server): Future Event only for Demo / Technical
+                          // Discussions / POC, and Dev can only route a Pre-Sales
+                          // request back.
+                          const rowDeptLower = String(ticketCurrentDept || '').trim().toLowerCase();
+                          const rowOriginLower = String((issue as any).original_dept || '').trim().toLowerCase();
+                          const rowTypeLower = String((issue as any).type || '').toLowerCase();
+                          const rowDevOnPresales = rowDeptLower === 'dev' && rowOriginLower === 'pre-sales-team' && user?.role !== 'admin';
+                          const presalesRowAllowed = (s: any) => {
+                            const n = String(s?.name || '').trim().toLowerCase();
+                            if (n === 'future event' && !(rowDeptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(rowTypeLower))) return false;
+                            if (rowDevOnPresales && n !== 'routed to pre-sales-team') return false;
+                            return true;
+                          };
+                          const options = (validIds.length > 0 ? optionStatuses.filter(s => validIds.includes(s.id)) : optionStatuses.filter(s => s.id !== st.id)).filter(presalesRowAllowed);
                           // A named transition (e.g. Migration's "Resolved" ->
                           // "In Progress" labeled "Reopen") is a user-facing
                           // ACTION -- matches the same primary-label treatment

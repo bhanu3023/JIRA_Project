@@ -13,6 +13,10 @@
 //    ONLY to tickets that originated in Pre-Sales-Team: High 4h, Medium 6h,
 //    Low 8h. Dev's normal hours for everyone else are left exactly as they are.
 //
+// 3. Adds two statuses to the Pre-Sales-Team queue: "Future Event" (pauses
+//    the clock; only offered for Demo / Technical Discussions / POC) and
+//    "Duplicate Event" (closes the ticket).
+//
 // Safe to re-run: updates in place instead of creating duplicates.
 // Dry run by default; pass --apply to write.
 // Usage: node setup-presales-sla.mjs [--apply]
@@ -94,6 +98,32 @@ async function main() {
     console.log(`\nDev policy "${p.name}" (${p.id}): will add Pre-Sales-origin hours High 4h / Medium 6h / Low 8h. Its normal hours stay unchanged.`);
     if (APPLY) {
       await pool.query(`UPDATE sla_definitions SET goals = $1::jsonb, "updatedAt" = NOW() WHERE id = $2`, [JSON.stringify(goals), p.id]);
+    }
+  }
+
+  // 3. Pre-Sales-Team queue statuses: Future Event (pauses the clock; only
+  //    offered for Demo / Technical Discussions / POC) and Duplicate Event
+  //    (closes the ticket). Added once; existing statuses are untouched.
+  const { rows: [qRow] } = await pool.query(`SELECT queues FROM custom_queues WHERE space_key = $1`, [SPACE_KEY]);
+  const queues = qRow?.queues || [];
+  const psQueue = queues.find((q) => String(q.name || '').toLowerCase() === PRESALES.toLowerCase());
+  if (!psQueue) {
+    console.log(`\nPre-Sales-Team queue not found on ${SPACE_KEY} -- statuses NOT added.`);
+  } else {
+    const list = Array.isArray(psQueue.queueStatuses) ? psQueue.queueStatuses : [];
+    const hasName = (n) => list.some((s) => String(s.name || '').trim().toLowerCase() === n);
+    const nextOrder = () => list.reduce((m, s) => Math.max(m, Number(s.order) || 0), 0) + 1;
+    const toAdd = [];
+    if (!hasName('future event')) toAdd.push({ id: 'qst_presalesteam_futureevent', name: 'Future Event', color: '#8B5CF6', category: 'in_progress' });
+    if (!hasName('duplicate event')) toAdd.push({ id: 'qst_presalesteam_duplicateevent', name: 'Duplicate Event', color: '#6B7280', category: 'done' });
+    if (!toAdd.length) {
+      console.log(`\nPre-Sales-Team queue already has Future Event and Duplicate Event.`);
+    } else {
+      for (const s of toAdd) { list.push({ ...s, order: nextOrder() }); console.log(`\nPre-Sales-Team queue: will add status "${s.name}" (${s.category}).`); }
+      if (APPLY) {
+        psQueue.queueStatuses = list;
+        await pool.query(`UPDATE custom_queues SET queues = $1::jsonb, updated_at = NOW() WHERE space_key = $2`, [JSON.stringify(queues), SPACE_KEY]);
+      }
     }
   }
 

@@ -18,6 +18,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getValidAccessToken } from '@/lib/oauth-service';
 import { stripQuotedContent, sanitizeEmailHtml } from '@/lib/email-service';
+import { isPresalesDept, detectPresalesWorkType } from '@/lib/presales';
 
 export const runtime = 'nodejs';
 
@@ -969,13 +970,19 @@ export async function POST(req: NextRequest) {
     }
   } catch { /* non-critical */ }
 
+  // Pre-Sales-Team: pick the category (work type) from the email itself, so
+  // the right SLA hours apply from the start. Unmatched stays 'task' -- no
+  // Pre-Sales clock until someone sets the category on the ticket.
+  const isPresalesEmail = isPresalesDept(emailDepartment);
+  const detectedPresalesType = isPresalesEmail ? detectPresalesWorkType(subject, cleanBody) : null;
+
   const issue = await db.issue.create({
     data: {
       id: rid(),
       key: issueKey,
       summary: subject,
       description: cleanBody || null,
-      type: 'task',
+      type: detectedPresalesType || 'task',
       priority: 'medium',
       spaceId: space.id,
       statusId: openStatus?.id ?? null,
@@ -992,7 +999,7 @@ export async function POST(req: NextRequest) {
   if (emailDepartment) {
     try {
       const { pgPool: p2 } = await import('@/lib/pg-pool');
-      await p2.query(`UPDATE issues SET current_department = $1 WHERE key = $2`, [emailDepartment, issue.key]);
+      await p2.query(`UPDATE issues SET current_department = $1, original_dept = COALESCE(original_dept, $1) WHERE key = $2`, [emailDepartment, issue.key]);
     } catch { /* non-critical */ }
   }
 
@@ -1012,6 +1019,14 @@ export async function POST(req: NextRequest) {
     await p3.query(`UPDATE issues SET cf_key = $1 WHERE id = $2`, [cfKey, issue.id]);
     (issue as any).cf_key = cfKey;
   } catch { /* non-critical */ }
+
+  // After cf_key, so the team email shows the CF-number people actually use.
+  if (isPresalesEmail && emailDepartment) {
+    try {
+      const { setupNewPresalesTicket } = await import('@/lib/jira-pg-api');
+      await setupNewPresalesTicket(issue.id, emailDepartment);
+    } catch (e: any) { console.error('[Presales email setup]', issue.key, e?.message || e); }
+  }
 
   // History: record issue creation -- this path (POST /api/email/receive)
   // creates issues directly via db.issue.create, bypassing the main

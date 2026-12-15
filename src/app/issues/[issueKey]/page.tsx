@@ -739,7 +739,27 @@ export default function IssueDetailPage() {
       // origin-department check and the override list server-side so this
       // component doesn't need to re-derive either on its own.
       const isOriginDept = (currentIssue as any).canResolveHere !== false;
-      const applyStatuses = (list: any[]) => setSpaceStatuses(isOriginDept ? list : (list || []).filter((s: any) => s.category !== 'done'));
+      // Pre-Sales-Team rules (also enforced server-side): Future Event only
+      // for Demo / Technical Discussions / POC, and Dev's only action on a
+      // Pre-Sales request is routing it back. The ticket's current status
+      // always stays in the list so the dropdown can still show it.
+      const deptLower = String(dept || '').trim().toLowerCase();
+      const originLower = String((currentIssue as any).originDepartment || (currentIssue as any).original_dept || '').trim().toLowerCase();
+      const issueTypeLower = String(currentIssue.type || '').toLowerCase();
+      const devOnPresales = deptLower === 'dev' && originLower === 'pre-sales-team' && user?.role !== 'admin';
+      const deptStatusesMap: Record<string, any> = (currentIssue as any).dept_statuses || {};
+      const currentDeptStatusId = Object.entries(deptStatusesMap).find(([k]) => k.toLowerCase() === deptLower)?.[1]?.id;
+      const presalesAllowed = (s: any) => {
+        const n = String(s?.name || '').trim().toLowerCase();
+        if (s?.id && s.id === currentDeptStatusId) return true;
+        if (n === 'future event' && !(deptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(issueTypeLower))) return false;
+        if (devOnPresales && n !== 'routed to pre-sales-team') return false;
+        return true;
+      };
+      const applyStatuses = (list: any[]) => {
+        const base = isOriginDept ? (list || []) : (list || []).filter((s: any) => s.category !== 'done');
+        setSpaceStatuses(base.filter(presalesAllowed));
+      };
 
       // When a ticket is routed to a department, find the dept_queue space that owns
       // the custom queue with that name, and load statuses/workflow from THAT space.
@@ -856,7 +876,7 @@ export default function IssueDetailPage() {
         loadStatusesForSpace(currentIssue.spaceKey);
       }
     }
-  }, [currentIssue?.spaceKey, currentIssue?.id, spaces, (currentIssue as any)?.current_department, (currentIssue as any)?.canResolveHere, user?.id]);
+  }, [currentIssue?.spaceKey, currentIssue?.id, spaces, (currentIssue as any)?.current_department, (currentIssue as any)?.canResolveHere, user?.id, currentIssue?.type, (currentIssue as any)?.originDepartment]);
 
   useEffect(() => {
     // Always load members from the issue's own space (not the workflow space which may differ)
@@ -5497,14 +5517,14 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                                 : isBreachingSoon ? 'bg-orange-100 text-orange-700 border border-orange-200 animate-pulse'
                                 : 'bg-green-100 text-green-700'
                               }`}>
-                                {isBreached ? '⚠ BREACHED' : resolvedLate ? '✓ RESOLVED (Breached)' : historicallyBreached ? '⚠ BREACHED HERE' : isCompleted ? '✓ RESOLVED' : isPaused ? '⏸ PAUSED' : isBreachingSoon ? '⚠ BREACHING SOON' : '● RUNNING'}
+                                {isBreached ? '⚠ BREACHED' : resolvedLate ? `✓ ${(s.completedLabel || 'Resolved').toUpperCase()} (Breached)` : historicallyBreached ? '⚠ BREACHED HERE' : isCompleted ? `✓ ${(s.completedLabel || 'Resolved').toUpperCase()}` : isPaused ? '⏸ PAUSED' : isBreachingSoon ? '⚠ BREACHING SOON' : '● RUNNING'}
                               </span>
                             </div>
                           </div>
 
                           {/* Countdown / paused / overdue / resolved time */}
                           <div className={`text-[15px] font-bold tabular-nums mb-1.5 ${showAsBreach ? 'text-red-600' : isCompleted ? 'text-emerald-600' : isPaused ? 'text-amber-600' : isBreachingSoon ? 'text-orange-600' : 'text-gray-900'}`}>
-                            {resolvedLate ? 'Resolved late' : isCompleted ? 'Resolved' : isPaused ? (s.pausedReason || 'SLA paused') : isBreached ? fmtOverdue(remainingMs) : (fmtRemaining(remainingMs) || '—')}
+                            {resolvedLate ? `${s.completedLabel || 'Resolved'} late` : isCompleted ? (s.completedLabel || 'Resolved') : isPaused ? (s.pausedReason || 'SLA paused') : isBreached ? fmtOverdue(remainingMs) : (fmtRemaining(remainingMs) || '—')}
                           </div>
 
                           {/* Progress bar */}
@@ -5534,7 +5554,8 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                           {/* How long it actually took, in plain words */}
                           {isCompleted && resolvedAt && startedAt && (
                             <p className={`text-[10.5px] mt-1.5 ${resolvedLate ? 'text-red-500' : 'text-emerald-600'}`}>
-                              Resolved in <span className="font-semibold">{fmtDuration(elapsedMs)}</span>
+                              {s.completedLabel || 'Resolved'} in <span className="font-semibold">{fmtDuration(elapsedMs)}</span>
+                              {s.acknowledgedBy && <> by <span className="font-semibold">{s.acknowledgedBy}</span></>}
                               {goalMs > 0 && !resolvedLate && ' — within the SLA goal'}
                               {resolvedLate && ' — past the SLA goal'}
                             </p>
@@ -5544,12 +5565,12 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                               Ym" above, for a department the ticket has since
                               moved on from -- the "Dev took 2h, Migration
                               took 1h" breakdown. */}
-                          {isPaused && !isCompleted && s.sanity && typeof s.actualElapsedMs === 'number' && (
+                          {isPaused && !isCompleted && (s.sanity || s.pausedReason) && typeof s.actualElapsedMs === 'number' && (
                             <p className={`text-[10.5px] mt-1.5 ${historicallyBreached ? 'text-red-500' : 'text-amber-700'}`}>
                               Used <span className="font-semibold">{fmtDuration(s.actualElapsedMs)}</span> of {fmtGoal(goalMs)} so far — continues from here when it resumes
                             </p>
                           )}
-                          {isPaused && !isCompleted && !s.sanity && typeof s.actualElapsedMs === 'number' && (
+                          {isPaused && !isCompleted && !s.sanity && !s.pausedReason && typeof s.actualElapsedMs === 'number' && (
                             <p className={`text-[10.5px] mt-1.5 ${historicallyBreached ? 'text-red-500' : 'text-amber-700'}`}>
                               Spent <span className="font-semibold">{fmtDuration(s.actualElapsedMs)}</span> here before moving on
                               {historicallyBreached && goalMs > 0 && ' — past this queue’s own SLA goal'}

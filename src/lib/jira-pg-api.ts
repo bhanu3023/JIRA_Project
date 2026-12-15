@@ -701,6 +701,13 @@ pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS dept_sla_started_at TIME
 pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS dept_assignees JSONB DEFAULT '{}'::jsonb`).catch(() => {});
 pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS dept_statuses JSONB DEFAULT '{}'::jsonb`).catch(() => {});
 pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS dept_sla_log JSONB DEFAULT '{}'::jsonb`).catch(() => {});
+// Pre-Sales-Team 2-hour acknowledgement timer: started when the ticket is
+// created, stopped the first time someone moves it out of Open. Only set on
+// tickets created after this shipped, so older tickets never show a
+// retroactive (and falsely breached) acknowledgement clock.
+pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS presales_ack_started_at TIMESTAMPTZ`).catch(() => {});
+pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS presales_acked_at TIMESTAMPTZ`).catch(() => {});
+pool.query(`ALTER TABLE issues ADD COLUMN IF NOT EXISTS presales_acked_by TEXT`).catch(() => {});
 // Frozen SLA result (the array computeSLAInstancesPure would return) for a
 // RESOLVED ticket -- written once, the first time it's computed after this
 // column existed, and read back on every later call instead of ever
@@ -828,7 +835,10 @@ import {
   notifyMentioned,
   notifySLABreach,
   sendNotification,
+  notifyPresalesTicketCreated,
+  notifyPresalesAcknowledged,
 } from '@/lib/notification-service';
+import { PRESALES_DEPT, isPresalesDept, PRESALES_WORK_TYPE_LABELS, FUTURE_EVENT_TYPES, isFutureEventStatus, isDuplicateEventStatus, PRESALES_ACK_MS } from '@/lib/presales';
 
 // Ã¢â€â‚¬Ã¢â€â‚¬ Global safety net: prevent IMAP/socket uncaughtExceptions from killing the server Ã¢â€â‚¬Ã¢â€â‚¬
 if (typeof process !== 'undefined') {
@@ -1057,6 +1067,21 @@ async function getQueueNotifyEmails(spaceKey: string | null | undefined, departm
   }
   const match = cached.queues.find((q: any) => String(q.name || '').toLowerCase() === department.toLowerCase());
   return Array.isArray(match?.notifyEmails) ? match.notifyEmails : [];
+}
+
+// Everyone on a department queue's own member/admin list (minus suspended
+// members) -- "the team" for emails that must reach the whole queue, not
+// just a configured distribution list (Pre-Sales-Team has none).
+async function getQueueMemberEmails(spaceKey: string | null | undefined, department: string | null | undefined): Promise<string[]> {
+  if (!spaceKey || !department) return [];
+  const row = await pool.query(`SELECT queues FROM custom_queues WHERE space_key = $1`, [spaceKey.toUpperCase()]).catch(() => null);
+  const queue = (row?.rows[0]?.queues || []).find((q: any) => String(q.name || '').toLowerCase() === department.toLowerCase());
+  if (!queue) return [];
+  const suspended = new Set((queue.suspendedIds || []).map(String));
+  const ids = Array.from(new Set([...(queue.memberIds || []), ...(queue.adminIds || [])].map(String))).filter((id) => !suspended.has(id));
+  if (!ids.length) return [];
+  const users = await pool.query(`SELECT email FROM users WHERE id = ANY($1::text[]) AND email IS NOT NULL`, [ids]).catch(() => ({ rows: [] as any[] }));
+  return users.rows.map((u: any) => String(u.email)).filter(Boolean);
 }
 
 async function notifyUsers(userIds: (string | null | undefined)[], actorId: string | null | undefined, opts: { type: string; title: string; message?: string; issueKey?: string }) {
@@ -3013,6 +3038,112 @@ async function pauseDeptSLA(issueKey: string | null, issueId: string | null, dep
 /**
  * Mark a dept as "running" in dept_sla_log (called after dept_sla_started_at = NOW()).
  */
+// ── Pre-Sales-Team workflow ─────────────────────────────────────────────────
+// A new Pre-Sales ticket starts with only the 2-hour acknowledgement clock
+// running. Its resolution clock exists but sits paused at 0 until someone
+// moves the ticket out of Open (see applyPresalesStatusHooks), so time spent
+// waiting to be picked up counts against acknowledgement, not resolution.
+// Used instead of startDeptSLA by every path that creates a Pre-Sales ticket.
+async function initPresalesTicket(issueId: string, dept: string): Promise<void> {
+  try {
+    const nowIso = new Date().toISOString();
+    const row = await pool.query(`SELECT dept_sla_log FROM issues WHERE id=$1`, [issueId]);
+    const log: Record<string, any> = row.rows[0]?.dept_sla_log || {};
+    log[dept] = { started_at: nowIso, elapsed_ms: 0, status: 'paused', paused_at: nowIso };
+    await pool.query(
+      `UPDATE issues SET dept_sla_log=$1::jsonb, dept_sla_started_at=NOW(), presales_ack_started_at=COALESCE(presales_ack_started_at, NOW()) WHERE id=$2`,
+      [JSON.stringify(log), issueId]
+    );
+    await logSlaHistory(null, issueId, `SLA waiting for acknowledgement — ${dept}`);
+  } catch (e: any) { console.error('[Presales init]', issueId, e?.message || e); }
+}
+
+// Entry point for the email-intake route (it creates tickets outside the
+// main POST /issues handler): same setup a Pre-Sales ticket created from the
+// UI gets.
+export async function setupNewPresalesTicket(issueId: string, dept: string): Promise<void> {
+  await initPresalesTicket(issueId, dept);
+  await emailPresalesTeamNewTicket(issueId);
+}
+
+// Emails the whole Pre-Sales team that a new ticket arrived. Fire-and-forget.
+async function emailPresalesTeamNewTicket(issueId: string): Promise<void> {
+  try {
+    const { rows: [r] } = await pool.query(
+      `SELECT i.key, i.cf_key, i.summary, i.type, i.priority, i.current_department,
+              s.key AS space_key, s.name AS space_name,
+              TRIM(CONCAT(rep."firstName", ' ', rep."lastName")) AS reporter_name, rep.email AS reporter_email
+         FROM issues i JOIN spaces s ON s.id = i."spaceId" LEFT JOIN users rep ON rep.id = i."reporterId"
+        WHERE i.id = $1`,
+      [issueId]
+    );
+    if (!r) return;
+    const teamEmails = await getQueueMemberEmails(r.space_key, r.current_department);
+    await notifyPresalesTicketCreated({
+      key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
+      categoryLabel: PRESALES_WORK_TYPE_LABELS[String(r.type || '').toLowerCase()] || null,
+      priority: r.priority || 'medium',
+      requesterName: r.reporter_name || r.reporter_email || 'Unknown',
+      teamEmails,
+    });
+  } catch (e: any) { console.error('[Presales new-ticket email]', issueId, e?.message || e); }
+}
+
+// Runs after a Pre-Sales-Team ticket's queue status changes:
+// - first move out of Open = acknowledgement: stop the 2h clock, record who
+//   and when, email the sales rep (Presales team CC'd), start the
+//   resolution clock.
+// - Future Event pauses the resolution clock; going back to In Progress
+//   resumes it from the remaining time.
+// Routing (handled by performDeptHandoff) and Resolved / Duplicate Event
+// (handled by the close path) pause the clock themselves.
+async function applyPresalesStatusHooks(opts: {
+  issueId: string; dept: string; oldCategory: string;
+  newStatus: { name: string; category: string }; userId: string | null;
+}): Promise<void> {
+  try {
+    const { rows: [r] } = await pool.query(
+      `SELECT i.key, i.cf_key, i.summary, i.presales_ack_started_at, i.presales_acked_at, i.dept_sla_log,
+              s.key AS space_key, s.name AS space_name, rep.email AS reporter_email
+         FROM issues i JOIN spaces s ON s.id = i."spaceId" LEFT JOIN users rep ON rep.id = i."reporterId"
+        WHERE i.id = $1`,
+      [opts.issueId]
+    );
+    if (!r) return;
+
+    if (r.presales_ack_started_at && !r.presales_acked_at && opts.oldCategory === 'todo' && opts.newStatus.category !== 'todo') {
+      const actor = opts.userId
+        ? await db.user.findUnique({ where: { id: opts.userId }, select: { firstName: true, lastName: true, email: true } })
+        : null;
+      const actorName = actor ? (`${actor.firstName} ${actor.lastName}`.trim() || actor.email) : 'System';
+      const ackAt = new Date();
+      const upd = await pool.query(
+        `UPDATE issues SET presales_acked_at=$1, presales_acked_by=$2 WHERE id=$3 AND presales_acked_at IS NULL`,
+        [ackAt, actorName, opts.issueId]
+      );
+      // Closing a ticket straight from Open as a duplicate stops the clock,
+      // but isn't something to tell the sales rep "acknowledged" about.
+      if (upd.rowCount && !isDuplicateEventStatus(opts.newStatus.name)) {
+        await logSlaHistory(null, opts.issueId, `SLA acknowledged — ${opts.dept} (${actorName})`);
+        getQueueMemberEmails(r.space_key, opts.dept)
+          .then((teamEmails) => notifyPresalesAcknowledged({
+            key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
+            requesterEmail: r.reporter_email || null, acknowledgedByName: actorName, acknowledgedAt: ackAt, teamEmails,
+          }))
+          .catch((e: any) => console.error('[Presales ack email]', r.key, e?.message || e));
+      }
+    }
+
+    const isRouting = /^(?:waiting\s+for|routed\s+to)\s+/i.test(opts.newStatus.name.trim());
+    if (isFutureEventStatus(opts.newStatus.name)) {
+      await pauseDeptSLA(null, opts.issueId, opts.dept, 'SLA paused (Future Event)');
+    } else if (opts.newStatus.category === 'in_progress' && !isRouting) {
+      const entry = deptMapGet(r.dept_sla_log || {}, opts.dept);
+      if (entry && entry.status === 'paused') await startDeptSLA(null, opts.issueId, opts.dept);
+    }
+  } catch (e: any) { console.error('[Presales status hooks]', opts.issueId, e?.message || e); }
+}
+
 async function startDeptSLA(issueKey: string | null, issueId: string | null, dept: string): Promise<void> {
   if (!dept) return;
   try {
@@ -3588,6 +3719,7 @@ async function enrichSlaWithInProgressTime(issueId: string, slaInstances: any[])
   ]);
   if (!statusHistory.length && !worklogRows.length) return slaInstances;
   return slaInstances.map((s: any) => {
+    if (s.kind === 'ack') return s;
     const startMs = s.startedAt ? new Date(s.startedAt).getTime() : null;
     const elapsedMs = typeof s.actualElapsedMs === 'number' ? s.actualElapsedMs : null;
     if (startMs === null || elapsedMs === null) return s;
@@ -3706,7 +3838,7 @@ async function enrichSlaWithResolver(
     })
     .map((row) => ({ resolvedByName: row.authorName || 'Unknown', resolvedAt: row.createdAt?.toISOString?.() || row.createdAt }));
   return slaInstances.map((s: any) => {
-    if (!s.isCompleted) return s;
+    if (!s.isCompleted || s.kind === 'ack') return s;
     const dueMs = new Date(s.dueTime).getTime();
     // If this policy's breach has been waived, no individual resolution
     // attempt should still read "Late" against that person's name either --
@@ -4223,7 +4355,19 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       const pauseStatuses: string[] = Array.isArray(policy.pauseStatuses)
         ? policy.pauseStatuses.map((s: string) => s.trim().toLowerCase())
         : [];
-      const isPaused = !isResolved && pauseStatuses.includes(currentStatusName);
+      // Pre-Sales-Team's clock is genuinely stopped (dept_sla_log status
+      // 'paused') while it waits for acknowledgement or sits in Future Event
+      // -- see applyPresalesStatusHooks. Scoped to Pre-Sales so no other
+      // queue's existing display changes.
+      const presalesFrozen = !isResolved && isPresalesDept(issueDept) && deptLogEntry?.status === 'paused';
+      const presalesPausedReason = presalesFrozen
+        ? ((issue as any).presales_ack_started_at && !(issue as any).presales_acked_at
+            ? 'Starts when acknowledged'
+            : isFutureEventStatus(deptMapGet((issue as any).dept_statuses || {}, issueDept)?.name)
+            ? 'Paused — Future Event'
+            : 'SLA paused')
+        : null;
+      const isPaused = presalesFrozen || (!isResolved && pauseStatuses.includes(currentStatusName));
 
       const rawStartedAt = (issue as any).dept_sla_started_at
         ? new Date((issue as any).dept_sla_started_at).toISOString()
@@ -4265,6 +4409,10 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       // for a resolved ticket.
       const dueTime = isResolved
         ? new Date(new Date(issue.createdAt).getTime() + durationMs).toISOString()
+        : presalesFrozen
+        // Frozen: the remaining budget doesn't shrink while paused, so the
+        // due time moves forward with "now" until the clock runs again.
+        ? new Date(Date.now() + remainingBudgetMs).toISOString()
         : new Date(new Date(rawStartedAt).getTime() + remainingBudgetMs).toISOString();
       const startedAt = isResolved
         ? new Date(issue.createdAt).toISOString()
@@ -4306,16 +4454,19 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       // own SLA clock started tracking them. See isSlaInstanceBreached's own
       // comment for the full reasoning -- this is the single shared
       // decision, also used by computeSlaBreachedAndOverdue (Filters).
-      const rawIsBreached = isSlaInstanceBreached({
-        isResolved,
-        isPaused,
-        priorElapsedMs: effectiveElapsedMs,
-        durationMs,
-        hasDeptLogEntry: !!deptLogEntry,
-        jiraSlaBreached: !!(issue as any).jira_sla_breached,
-        dueTimeMs: new Date(dueTime).getTime(),
-        nowMs: Date.now(),
-      });
+      // A Pre-Sales clock paused AFTER running over its goal stays breached.
+      const rawIsBreached = presalesFrozen
+        ? priorElapsedMs >= durationMs
+        : isSlaInstanceBreached({
+            isResolved,
+            isPaused,
+            priorElapsedMs: effectiveElapsedMs,
+            durationMs,
+            hasDeptLogEntry: !!deptLogEntry,
+            jiraSlaBreached: !!(issue as any).jira_sla_breached,
+            dueTimeMs: new Date(dueTime).getTime(),
+            nowMs: Date.now(),
+          });
 
       // An admin can waive this specific policy's breach on this specific
       // ticket (e.g. it was resolved late for a reason outside anyone's
@@ -4333,6 +4484,7 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
         dueTime,
         isBreached,
         isPaused,
+        ...(presalesPausedReason ? { pausedReason: presalesPausedReason } : {}),
         isCompleted: isResolved,
         // So the frontend can freeze the elapsed/progress display at the
         // actual resolution moment instead of continuing to count up against
@@ -4435,7 +4587,43 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
       }
     }
 
-    const result = [...currentDeptInstances, ...historicalInstances];
+    // Pre-Sales-Team 2-hour acknowledgement clock: creation -> first move out
+    // of Open (or resolution, if it was closed without ever being picked up).
+    // Only tickets created after this shipped have presales_ack_started_at.
+    const ackInstances: any[] = [];
+    if ((issue as any).presales_ack_started_at) {
+      const ackStartMs = new Date((issue as any).presales_ack_started_at).getTime();
+      const ackedAt = (issue as any).presales_acked_at;
+      const stopMs = ackedAt
+        ? new Date(ackedAt).getTime()
+        : isResolved && (issue as any).resolvedAt ? new Date((issue as any).resolvedAt).getTime() : null;
+      const ackElapsedMs = Math.max(0, (stopMs ?? Date.now()) - ackStartMs);
+      const ackWaiver = ((issue as any).sla_waivers || {})['presales_ack'] || null;
+      ackInstances.push({
+        id: `sla_presales_ack_${issue.key}`,
+        kind: 'ack',
+        policyId: 'presales_ack',
+        policyName: 'Time to Acknowledge',
+        deptName: PRESALES_DEPT,
+        dueTime: new Date(ackStartMs + PRESALES_ACK_MS).toISOString(),
+        isBreached: ackWaiver ? false : ackElapsedMs > PRESALES_ACK_MS,
+        isPaused: false,
+        isCompleted: stopMs !== null,
+        completedLabel: ackedAt ? 'Acknowledged' : 'Closed without acknowledgement',
+        acknowledgedBy: (issue as any).presales_acked_by || null,
+        resolvedAt: stopMs !== null ? new Date(stopMs).toISOString() : null,
+        startedAt: new Date(ackStartMs).toISOString(),
+        goalDurationMs: PRESALES_ACK_MS,
+        actualElapsedMs: ackElapsedMs,
+        isNotified,
+        waived: !!ackWaiver,
+        waivedByName: ackWaiver?.waivedByName || null,
+        waivedAt: ackWaiver?.waivedAt || null,
+        waivedReason: ackWaiver?.reason || null,
+      });
+    }
+
+    const result = [...ackInstances, ...currentDeptInstances, ...historicalInstances];
     // Freeze it the moment we first compute a resolved ticket's result post-
     // fix (see the long comment above) -- fire-and-forget, never blocks the
     // response, and every later call for this same ticket takes the
@@ -5385,7 +5573,10 @@ function computeSlaBreachedAndOverdue(
         // passed here; this function applies that fallback itself, once,
         // after checking every applicable policy (see hasRealDeptTracking
         // below), rather than per-policy.
-        const frozen = isResolved || !deptClockIsLive;
+        // Pre-Sales-Team's clock is genuinely stopped while waiting for
+        // acknowledgement or in Future Event -- same rule as the SLA panel.
+        const presalesFrozen = !isResolved && isPresalesDept(dept) && deptLogEntry?.status === 'paused';
+        const frozen = isResolved || !deptClockIsLive || presalesFrozen;
         // Not clamped to 0 -- same fix/reasoning as computeSLAInstancesPure's
         // own remainingBudgetMs (ticket detail page's SLA panel): a
         // department re-entering already over its goal from an earlier
@@ -11884,7 +12075,14 @@ async function _handleJiraPgApi(
             `UPDATE issues SET current_department=$1, original_dept=$1, dept_statuses=$2::jsonb, dept_sla_started_at=NOW() WHERE id=$3`,
             [deptToSet, initDeptStatuses, issue.id]
           );
-          await startDeptSLA(null, issue.id, deptToSet);
+          // A Pre-Sales ticket created straight into a non-Open status was
+          // effectively acknowledged at creation: run the normal clock.
+          if (isPresalesDept(deptToSet) && (initStatus?.category || 'todo') === 'todo') {
+            await initPresalesTicket(issue.id, deptToSet);
+            emailPresalesTeamNewTicket(issue.id);
+          } else {
+            await startDeptSLA(null, issue.id, deptToSet);
+          }
         } else {
           await pool.query(
             `UPDATE issues SET original_dept = current_department WHERE id = $1 AND original_dept IS NULL`,
@@ -12999,7 +13197,7 @@ async function _handleJiraPgApi(
       // gap for a ticket with genuinely empty dept_sla_log (nothing else
       // for that fallback to catch it with).
       pool.query(
-        `SELECT current_department, department_assignee_id, dept_sla_started_at, dept_assignees, dept_statuses, dept_sla_log, cf_key, "partnerKey", "resolvedAt", sla_waivers, resolve_override_depts, original_dept, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, ai_suggested_root_cause, ai_suggested_fix_description, sanity_bug_type, sanity_sla FROM issues WHERE key = $1 LIMIT 1`,
+        `SELECT current_department, department_assignee_id, dept_sla_started_at, dept_assignees, dept_statuses, dept_sla_log, cf_key, "partnerKey", "resolvedAt", sla_waivers, resolve_override_depts, original_dept, jira_sla_breached, jira_sla_due_at, jira_sla_start_at, ai_suggested_root_cause, ai_suggested_fix_description, sanity_bug_type, sanity_sla, presales_ack_started_at, presales_acked_at, presales_acked_by FROM issues WHERE key = $1 LIMIT 1`,
         [key]
       ).catch(() => ({ rows: [] as any[] })),
       // Partner-ticket comment merge lookup -- also only needs `key`.
@@ -13850,8 +14048,23 @@ async function _handleJiraPgApi(
 
     if (body.queueStatusId) {
       try {
-        const qRow = await pool.query(`SELECT current_department, dept_statuses FROM issues WHERE key=$1 LIMIT 1`, [key]);
+        const qRow = await pool.query(`SELECT current_department, dept_statuses, COALESCE(original_dept, current_department) AS origin_dept FROM issues WHERE key=$1 LIMIT 1`, [key]);
         const dept: string = qRow.rows[0]?.current_department;
+        const pickedName = String(body.queueStatusName || '').trim();
+        // Pre-Sales-Team rules, enforced here so no screen can bypass them:
+        // Future Event only for Demo / Technical Discussions / POC, and Dev's
+        // only action on a Pre-Sales request is routing it back.
+        if (isFutureEventStatus(pickedName)) {
+          const effectiveType = String(body.type ?? issue.type ?? '').toLowerCase();
+          if (!isPresalesDept(dept) || !FUTURE_EVENT_TYPES.has(effectiveType)) {
+            return json({ error: 'Future Event is only available for Demo, Technical Discussions and POC tickets in Pre-Sales-Team.' }, 400);
+          }
+        }
+        if (!isAdmin && String(dept || '').trim().toLowerCase() === 'dev' && isPresalesDept(qRow.rows[0]?.origin_dept)
+            && !/^routed\s+to\s+pre-sales-team$/i.test(pickedName)
+            && deptMapGet(qRow.rows[0]?.dept_statuses || {}, dept)?.id !== String(body.queueStatusId)) {
+          return json({ error: 'This is a Pre-Sales-Team request. Dev can only route it back to Pre-Sales-Team.' }, 403);
+        }
         // Guard against a stale-department race. The frontend built
         // queueStatusId/Name/Color/Category from the queue-status dropdown of
         // WHATEVER department it had rendered (queueStatusDept, sent alongside
@@ -13895,6 +14108,13 @@ async function _handleJiraPgApi(
             }
           }
           await pool.query(`UPDATE issues SET dept_statuses=$1::jsonb, "updatedAt"=NOW() WHERE key=$2`, [JSON.stringify(deptStatuses), key]);
+
+          if (isPresalesDept(dept) && oldQueueStatusCategory !== 'done') {
+            await applyPresalesStatusHooks({
+              issueId: issue.id, dept, oldCategory: oldQueueStatusCategory,
+              newStatus: { name: queueStatusEntry.name, category: queueStatusEntry.category }, userId,
+            });
+          }
 
           // Reopening -- the dept's OLD status was done (Resolved/Closed/etc.)
           // and the newly picked one isn't. Resuming the SLA clock (not
@@ -14291,7 +14511,12 @@ async function _handleJiraPgApi(
               // If this status change also handed the ticket off to another
               // department (queueHandoffDone), it now belongs to THAT queue,
               // not the one it started this request in.
-              const refreshedQueueEmails = await getQueueNotifyEmails(refreshed.space?.key, queueHandoffDone ? queueHandoffTargetDept : dept);
+              const refreshedQueueEmails = [...(await getQueueNotifyEmails(refreshed.space?.key, queueHandoffDone ? queueHandoffTargetDept : dept))];
+              // Dev routing a request back to Pre-Sales-Team: that queue has no
+              // distribution list, so reach the whole team directly.
+              if (queueHandoffDone && isPresalesDept(queueHandoffTargetDept)) {
+                refreshedQueueEmails.push(...(await getQueueMemberEmails(refreshed.space?.key, queueHandoffTargetDept)));
+              }
               notifyStatusChanged({
                 key: refreshed.key, cfKey: issueCfKey, summary: refreshed.summary, priority: refreshed.priority,
                 spaceKey: refreshed.space?.key ?? '', spaceName: refreshed.space?.name ?? '',
@@ -14971,7 +15196,7 @@ async function _handleJiraPgApi(
     // them in the same way the GET /issues/:key handler already does.
     try {
       const r = await pool.query(
-        `SELECT current_department, original_dept, dept_sla_started_at, dept_sla_log, "resolvedAt", sla_waivers FROM issues WHERE id=$1`,
+        `SELECT current_department, original_dept, dept_statuses, dept_sla_started_at, dept_sla_log, "resolvedAt", sla_waivers, presales_ack_started_at, presales_acked_at, presales_acked_by FROM issues WHERE id=$1`,
         [updated.id]
       );
       Object.assign(updated as any, r.rows[0] || {});
