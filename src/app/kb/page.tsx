@@ -3,13 +3,14 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useStore } from '@/store';
-import { api, type KbAccess, type KbArticle, type KbFile, type KbKind, type KbMe, type KbTeam } from '@/lib/api';
+import { api, type KbAccess, type KbArticle, type KbFile, type KbKind, type KbMe, type KbProduct, type KbTeam } from '@/lib/api';
+import { KB_PRODUCTS, kbProductLabel } from '@/lib/kb-products';
 import { sanitizeForDisplay } from '@/lib/kb-sanitize';
 import RichTextEditor from '@/components/ui/RichTextEditor';
 import { KbDocumentEditor, KbDocumentList, FileIcon, downloadFile } from '@/components/kb/KbDocuments';
 import { KbFileViewer, viewKindOf } from '@/components/kb/KbFileViewer';
 import { KbQuestions } from '@/components/kb/KbQuestions';
-import { BookOpen, Plus, Search, Globe, Users, ArrowLeft, Pencil, Trash2, ShieldCheck, X, FileText, Paperclip, MessageCircleQuestion, Maximize2, Minimize2, Download, Megaphone, Clock, CheckCircle2, AlertCircle, Calendar, BadgeCheck, XCircle } from 'lucide-react';
+import { BookOpen, Plus, Search, Globe, Users, ArrowLeft, Pencil, Trash2, ShieldCheck, X, FileText, Paperclip, MessageCircleQuestion, Maximize2, Minimize2, Download, Megaphone, Clock, CheckCircle2, AlertCircle, Calendar, BadgeCheck, XCircle, Tag } from 'lucide-react';
 
 // True when the editor HTML has something a reader would see (text or an image).
 function hasBodyContent(html: string) {
@@ -74,6 +75,94 @@ function QaBadge({ article }: { article: KbArticle }) {
   return null;
 }
 
+function ProductBadge({ article }: { article: KbArticle }) {
+  if (article.kind !== 'kb') return null;
+  const label = kbProductLabel(article.product);
+  if (!label) return <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500"><Tag size={11} /> No product</span>;
+  return <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700"><Tag size={11} /> {label}</span>;
+}
+
+function ProductSelect({ value, onChange, className = '' }: { value: KbProduct | null; onChange: (p: KbProduct) => void; className?: string }) {
+  return (
+    <select value={value || ''} onChange={(e) => onChange(e.target.value as KbProduct)}
+      className={`rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-[13px] text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 ${className}`}>
+      <option value="" disabled>Choose product type…</option>
+      {KB_PRODUCTS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+    </select>
+  );
+}
+
+type Untagged = { id: string; title: string; status: 'pending' | 'published'; publishedAt: string | null };
+
+// Asks the signed-in author to file the KB articles they already published
+// (before product types existed) under a product type. "Later" hides it for
+// this browser session only, so it comes back until every article is tagged.
+const UNTAGGED_SNOOZE_KEY = 'kb_untagged_snoozed';
+
+function UntaggedPrompt({ onSaved }: { onSaved: () => void }) {
+  const [items, setItems] = useState<Untagged[]>([]);
+  const [choices, setChoices] = useState<Record<string, KbProduct>>({});
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try { if (sessionStorage.getItem(UNTAGGED_SNOOZE_KEY)) return; } catch {}
+    api.getKbUntagged().then((rows) => { setItems(rows); setOpen(rows.length > 0); }).catch(() => {});
+  }, []);
+
+  if (!open) return null;
+  const chosen = items.filter((i) => choices[i.id]);
+  const later = () => { try { sessionStorage.setItem(UNTAGGED_SNOOZE_KEY, '1'); } catch {} setOpen(false); };
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const failed: Untagged[] = [];
+    for (const item of chosen) {
+      try { await api.setKbProduct(item.id, choices[item.id]); } catch { failed.push(item); }
+    }
+    setBusy(false);
+    const left = items.filter((i) => !choices[i.id] || failed.includes(i));
+    onSaved();
+    if (failed.length) setError(`Couldn't save ${failed.length} of them. Try again.`);
+    setItems(left);
+    if (!left.length) setOpen(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-gray-800"><Tag size={16} /> Choose a product type for your articles</h2>
+          <button onClick={later} className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"><X size={16} /></button>
+        </div>
+        <p className="px-5 pt-3 text-[13px] text-gray-600">
+          KB articles are now grouped by product. You published {items.length === 1 ? 'this article' : `these ${items.length} articles`} before that, so please pick the product each one belongs to.
+        </p>
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3">
+          {items.map((i) => (
+            <div key={i.id} className="flex items-center gap-3 rounded-lg border border-gray-200 px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium text-gray-800" title={i.title}>{i.title}</p>
+                <p className="text-[11.5px] text-gray-400">{i.status === 'pending' ? 'Awaiting approval' : `Published ${formatDate(i.publishedAt)}`}</p>
+              </div>
+              <ProductSelect value={choices[i.id] || null} onChange={(p) => setChoices((c) => ({ ...c, [i.id]: p }))} className="flex-shrink-0" />
+            </div>
+          ))}
+        </div>
+        {error && <p className="px-5 pb-2 text-[12px] text-red-600">{error}</p>}
+        <div className="flex items-center justify-end gap-2 border-t border-gray-200 px-5 py-3">
+          <button onClick={later} className="rounded-lg px-3 py-2 text-[13px] text-gray-600 hover:bg-gray-100">Later</button>
+          <button onClick={save} disabled={busy || chosen.length === 0}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+            {busy ? 'Saving…' : chosen.length && chosen.length < items.length ? `Save ${chosen.length} of ${items.length}` : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function formatDate(d: string | null | undefined) {
   if (!d) return '';
   return new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -115,15 +204,17 @@ function VisibilityBadge({ article }: { article: KbArticle }) {
 // ── Publish / Manage access dialog ───────────────────────────────────────────
 
 function AccessDialog({
-  mode, kind, initial, me, onCancel, onConfirm,
+  mode, kind, initial, me, askProduct, onCancel, onConfirm,
 }: {
   mode: 'publish' | 'access';
   kind: KbKind;
   initial?: KbAccess;
   me?: KbMe | null; // publish mode: decides "Publish" vs "Submit for approval"
+  askProduct?: boolean; // publishing a KB article that has no product type yet
   onCancel: () => void;
-  onConfirm: (access: KbAccess) => Promise<void>;
+  onConfirm: (access: KbAccess, product: KbProduct | null) => Promise<void>;
 }) {
+  const [product, setProduct] = useState<KbProduct | null>(null);
   const submits = mode === 'publish' && !me?.publishesDirectly;
   const [teams, setTeams] = useState<KbTeam[] | null>(null);
   const [visibility, setVisibility] = useState<'org' | 'teams'>(initial?.visibility || 'org');
@@ -137,7 +228,7 @@ function AccessDialog({
   }, []);
 
   const visibleTeams = (teams || []).filter((t) => t.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  const canConfirm = !busy && (visibility === 'org' || selected.size > 0);
+  const canConfirm = !busy && (visibility === 'org' || selected.size > 0) && (!askProduct || !!product);
 
   const toggle = (key: string) => {
     setSelected((prev) => {
@@ -151,7 +242,7 @@ function AccessDialog({
     setBusy(true);
     setError(null);
     try {
-      await onConfirm({ visibility, teams: visibility === 'teams' ? Array.from(selected) : [] });
+      await onConfirm({ visibility, teams: visibility === 'teams' ? Array.from(selected) : [] }, product);
     } catch (e: any) {
       setError(e?.message || 'Something went wrong');
       setBusy(false);
@@ -176,6 +267,12 @@ function AccessDialog({
                 It’s published, and the readers you choose below are notified, only once it’s approved.
               </span>
             </p>
+          )}
+          {askProduct && (
+            <label className="flex items-center justify-between gap-3 text-[13px] text-gray-600">
+              <span className="flex items-center gap-1.5"><Tag size={14} /> Product type</span>
+              <ProductSelect value={product} onChange={setProduct} />
+            </label>
           )}
           <p className="text-[13px] text-gray-600">Who should be able to read this {KINDS[kind].one}?</p>
           <label className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${visibility === 'org' ? 'border-blue-500 bg-blue-50/50' : 'border-gray-200'}`}>
@@ -253,6 +350,10 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
   const [author, setAuthor] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  // '' = every product; 'none' = articles not filed under one yet.
+  const [product, setProduct] = useState<KbProduct | 'none' | ''>('');
+  const [reloadKey, setReloadKey] = useState(0);
+  const showProducts = kind === 'kb';
 
   const authors = useMemo(() => {
     const byId = new Map<string, string>();
@@ -260,7 +361,9 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
     return Array.from(byId, ([id, name]) => ({ id, name })).sort((x, y) => x.name.localeCompare(y.name));
   }, [articles]);
 
-  const filtered = useMemo(() => articles.filter((a) => {
+  // Articles matching every filter except product, so each chip's count says
+  // how many it would show.
+  const baseFiltered = useMemo(() => articles.filter((a) => {
     if (author && a.authorId !== author) return false;
     if (fromDate || toDate) {
       const d = listDateOf(a);
@@ -272,8 +375,17 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
     return true;
   }), [articles, author, fromDate, toDate]);
 
-  const filtersActive = !!(author || fromDate || toDate);
-  const clearFilters = () => { setAuthor(''); setFromDate(''); setToDate(''); };
+  const productCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const a of baseFiltered) { const k = a.product || 'none'; counts[k] = (counts[k] || 0) + 1; }
+    return counts;
+  }, [baseFiltered]);
+
+  const filtered = useMemo(() => !showProducts || !product ? baseFiltered
+    : baseFiltered.filter((a) => (a.product || 'none') === product), [baseFiltered, product, showProducts]);
+
+  const filtersActive = !!(author || fromDate || toDate || (showProducts && product));
+  const clearFilters = () => { setAuthor(''); setFromDate(''); setToDate(''); setProduct(''); };
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), 300);
@@ -290,7 +402,7 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
       .catch((e) => { if (!stale) { setArticles([]); setError(e?.message || `Failed to load ${many}`); } })
       .finally(() => { if (!stale) setLoading(false); });
     return () => { stale = true; };
-  }, [kind, scope, debounced, many]);
+  }, [kind, scope, debounced, many, reloadKey]);
 
   return (
     <>
@@ -340,6 +452,22 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
             </button>
           ))}
           <span className="ml-2 text-[12px] text-gray-400">Open any published {one} to verify or reject it.</span>
+        </div>
+      )}
+      {showProducts && (
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-gray-200 bg-white px-8 py-2.5">
+          <span className="mr-1 flex items-center gap-1.5 text-[13px] text-gray-500"><Tag size={14} /> Product</span>
+          {[{ key: '' as const, label: 'All' }, ...KB_PRODUCTS, ...(productCounts.none ? [{ key: 'none' as const, label: 'No product' }] : [])].map((p) => {
+            const active = product === p.key;
+            const count = p.key ? productCounts[p.key] || 0 : baseFiltered.length;
+            return (
+              <button key={p.key || 'all'} onClick={() => setProduct(p.key)}
+                className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${active ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                {p.label}
+                {!loading && <span className={`rounded-full px-1.5 text-[11px] ${active ? 'bg-white/25 text-white' : 'bg-white text-gray-500'}`}>{count}</span>}
+              </button>
+            );
+          })}
         </div>
       )}
       <div className="flex flex-shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-gray-200 bg-white px-8 py-2.5 text-[13px]">
@@ -397,7 +525,7 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
                 className="rounded-xl border border-gray-200 bg-white px-5 py-4 text-left transition-shadow hover:border-blue-300 hover:shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-[15px] font-semibold text-gray-800">{a.title}</h3>
-                  <span className="flex flex-wrap items-center gap-1.5"><QaBadge article={a} /><VisibilityBadge article={a} /></span>
+                  <span className="flex flex-wrap items-center gap-1.5"><ProductBadge article={a} /><QaBadge article={a} /><VisibilityBadge article={a} /></span>
                 </div>
                 {a.excerpt && <p className="mt-1.5 line-clamp-2 text-[13px] text-gray-600">{a.excerpt}</p>}
                 {isQaScope(scope) && a.qaReviewedByName && (
@@ -419,6 +547,7 @@ function ArticleList({ kind, onKindChange, onOpen, onNew }: {
           </div>
         )}
       </div>
+      {kind === 'kb' && <UntaggedPrompt onSaved={() => setReloadKey((n) => n + 1)} />}
     </>
   );
 }
@@ -817,6 +946,14 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
           </span>
         </div>
       )}
+      {/* Published before product types existed: ask the author to pick one */}
+      {article && kind === 'kb' && !article.product && article.status !== 'draft' && article.canManage && !focusMode && (
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2.5 text-[13px] text-indigo-900">
+          <Tag size={15} className="flex-shrink-0 text-indigo-600" />
+          <span className="min-w-0 flex-1">This article isn’t filed under a product yet. Choose the product it belongs to so readers can find it.</span>
+          <ProductSelect value={null} onChange={(p) => review(() => api.setKbProduct(article.id, p))} />
+        </div>
+      )}
       {article && article.status === 'draft' && article.reviewNote && article.canManage && !focusMode && (
         <div className="flex flex-shrink-0 items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-900">
           <AlertCircle size={15} className="mt-0.5 flex-shrink-0 text-red-600" />
@@ -889,6 +1026,7 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
                   {kind === 'release' && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700"><Megaphone size={11} /> Release note</span>
                   )}
+                  <ProductBadge article={article} />
                   <VisibilityBadge article={article} />
                   <QaBadge article={article} />
                 </div>
@@ -983,8 +1121,10 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
           kind={kind}
           me={me}
           initial={dialog === 'access' ? { visibility: article.visibility, teams: article.teams.map((t) => t.key) } : undefined}
+          askProduct={dialog === 'publish' && kind === 'kb' && !article.product}
           onCancel={() => setDialog(null)}
-          onConfirm={async (access) => {
+          onConfirm={async (access, product) => {
+            if (product) await api.setKbProduct(id, product);
             const updated = dialog === 'publish' ? await api.publishKbArticle(id, access) : await api.updateKbAccess(id, access);
             // publish/access responses don't carry the file list -- keep the one we have.
             setArticle((prev) => ({ ...updated, files: prev?.files, canVerify: updated.canVerify ?? prev?.canVerify }));
@@ -1009,6 +1149,7 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
   const [status, setStatus] = useState<KbArticle['status']>('draft');
   const me = useKbMe();
   const [title, setTitle] = useState('');
+  const [product, setProduct] = useState<KbProduct | null>(null);
   const [bodyHtml, setBodyHtml] = useState('');
   const [loaded, setLoaded] = useState(!id);
   const [uploading, setUploading] = useState(false);
@@ -1024,7 +1165,7 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
     api.getKbArticle(id)
       .then((a) => {
         if (!a.canManage) { onDone(a.id); return; }
-        setTitle(a.title); setBodyHtml(a.bodyHtml || ''); setFiles(a.files || []); setStatus(a.status); setKind(kindOf(a.kind)); setLoaded(true);
+        setTitle(a.title); setProduct(a.product || null); setBodyHtml(a.bodyHtml || ''); setFiles(a.files || []); setStatus(a.status); setKind(kindOf(a.kind)); setLoaded(true);
       })
       .catch((e) => { setError(e?.message || 'Failed to load article'); setLoaded(true); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1049,8 +1190,8 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
     const p = (async () => {
       try {
         const saved = articleId
-          ? await api.updateKbArticle(articleId, { title, bodyHtml })
-          : await api.createKbArticle({ title, bodyHtml, kind });
+          ? await api.updateKbArticle(articleId, { title, bodyHtml, ...(kind === 'kb' && product ? { product } : {}) })
+          : await api.createKbArticle({ title, bodyHtml, kind, product: kind === 'kb' ? product : null });
         setArticleId(saved.id);
         return saved.id;
       } catch (e: any) {
@@ -1068,6 +1209,7 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
   const busy = saving || uploading || docsUploading;
   // Written text is optional: an article can be just its uploaded documents.
   const hasContent = hasBodyContent(bodyHtml) || files.length > 0;
+  const needsProduct = kind === 'kb' && !product;
 
   return (
     <>
@@ -1085,8 +1227,8 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
                 Save draft
               </button>
               <button
-                disabled={busy || !hasContent || !me}
-                title={hasContent ? undefined : 'Write something or upload a document first'}
+                disabled={busy || !hasContent || !me || needsProduct}
+                title={needsProduct ? 'Choose a product type first' : hasContent ? undefined : 'Write something or upload a document first'}
                 onClick={async () => { if (await save()) setPublishOpen(true); }}
                 className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-[13px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
@@ -1120,6 +1262,13 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
                 maxLength={300}
                 className="mb-4 w-full border-0 border-b border-gray-200 pb-2 text-2xl font-bold text-gray-900 placeholder:text-gray-300 focus:border-blue-500 focus:outline-none"
               />
+              {kind === 'kb' && (
+                <label className="mb-4 flex items-center gap-2 text-[13px] text-gray-600">
+                  <Tag size={14} /> Product type <span className="text-red-500">*</span>
+                  <ProductSelect value={product} onChange={setProduct} />
+                  {needsProduct && <span className="text-[12px] text-gray-400">Required before publishing</span>}
+                </label>
+              )}
               <RichTextEditor
                 value={bodyHtml}
                 onChange={setBodyHtml}

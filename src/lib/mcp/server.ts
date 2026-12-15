@@ -395,7 +395,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: READ_ONLY,
   }, wrap('search_kb', async (a: any) => {
     const list: any[] = await appGet(ctx, 'kb/articles', { q: a.text, kind: a.kind });
-    return list.slice(0, 50).map((x) => ({ id: x.id, title: x.title, author: x.authorName, published: toIst(x.publishedAt), updated: toIst(x.updatedAt), teams: x.teams }));
+    return list.slice(0, 50).map((x) => ({ id: x.id, title: x.title, author: x.authorName, product: x.product, published: toIst(x.publishedAt), updated: toIst(x.updatedAt), teams: x.teams }));
   }));
 
   server.registerTool('get_kb_article', {

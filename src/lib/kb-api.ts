@@ -26,6 +26,7 @@ import { db } from '@/lib/db';
 import { mentionedIds, plainMentions } from '@/lib/kb-mentions';
 import { notifyKbApproval, notifyKbArticlePublished } from '@/lib/notification-service';
 import { isQaQueueMember } from '@/lib/test-repo-api';
+import { parseKbProduct } from '@/lib/kb-products';
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_QA_CHARS = 4000;
@@ -113,6 +114,10 @@ export const kbSchemaReady = pool.query(`CREATE TABLE IF NOT EXISTS kb_articles 
     ADD COLUMN IF NOT EXISTS qa_note TEXT,
     ADD COLUMN IF NOT EXISTS qa_reviewed_by_name TEXT,
     ADD COLUMN IF NOT EXISTS qa_reviewed_at TIMESTAMPTZ`))
+  // Product type a KB article is filed under (see kb-products.ts). NULL on
+  // articles published before this existed -- their authors are asked to
+  // pick one (GET kb/untagged).
+  .then(() => pool.query(`ALTER TABLE kb_articles ADD COLUMN IF NOT EXISTS product TEXT`))
   .catch((e) => { console.error('[kb] schema setup failed:', e?.message || e); });
 
 // Same row the bell in Header.tsx polls for. KB_* notifications carry the
@@ -287,6 +292,7 @@ function formatArticle(row: any, teams: Map<string, Team>, canManage: boolean, i
     id: row.id,
     kind: parseKind(row.kind),
     title: row.title,
+    product: parseKbProduct(row.product),
     ...(includeBody ? { bodyHtml: row.body_html } : { excerpt: excerptOf(row.body_html) }),
     status: row.status,
     visibility: row.visibility,
@@ -535,6 +541,19 @@ export async function handleKbApi(
     );
   }
 
+  // GET kb/untagged -- the current user's own KB articles that are published
+  // (or waiting for approval) without a product type, so the page can ask
+  // them to choose one.
+  if (path === 'kb/untagged' && method === 'GET') {
+    const rows = await pool.query(
+      `SELECT id, title, status, published_at FROM kb_articles
+       WHERE kind = 'kb' AND author_id = $1 AND product IS NULL AND status IN ('published', 'pending')
+       ORDER BY COALESCE(published_at, updated_at) DESC`,
+      [userId],
+    );
+    return json(rows.rows.map((r) => ({ id: r.id, title: r.title, status: r.status, publishedAt: r.published_at })));
+  }
+
   // GET kb/similar?summary=&description= -- KB articles related to a ticket
   // being written in the Create Issue modal, shown next to the "Possibly
   // related tickets" list so the reporter can read an existing article
@@ -682,9 +701,10 @@ export async function handleKbApi(
     if (!title) return json({ error: 'Title is required' }, 400);
     const id = rid();
     const row = await pool.query(
-      `INSERT INTO kb_articles (id, kind, title, body_html, author_id, author_name)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [id, parseKind(body.kind), title.slice(0, 300), sanitizeKbHtml(String(body.bodyHtml || '')), userId, displayNameOf(currentUser)],
+      `INSERT INTO kb_articles (id, kind, title, body_html, author_id, author_name, product)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [id, parseKind(body.kind), title.slice(0, 300), sanitizeKbHtml(String(body.bodyHtml || '')), userId, displayNameOf(currentUser),
+        parseKind(body.kind) === 'kb' ? parseKbProduct(body.product) : null],
     );
     return json(formatArticle(row.rows[0], await loadTeams(), true, true), 201);
   }
@@ -695,7 +715,7 @@ export async function handleKbApi(
   // kb/articles/:id/files[/:fileId]
   // kb/articles/:id/questions[/:qid[/answer]]
   // kb/articles/:id/people?q=
-  const m = path.match(/^kb\/articles\/([^/]+)(?:\/(publish|access|approve|reject|withdraw|qa-review|files|questions|people)(?:\/([^/]+)(?:\/(answer))?)?)?$/);
+  const m = path.match(/^kb\/articles\/([^/]+)(?:\/(publish|access|product|approve|reject|withdraw|qa-review|files|questions|people)(?:\/([^/]+)(?:\/(answer))?)?)?$/);
   if (!m) return json({ error: 'Not found' }, 404);
   const id = m[1];
   const action = m[2] || null;
@@ -1033,9 +1053,10 @@ export async function handleKbApi(
     const title = body.title !== undefined ? String(body.title).trim() : article.title;
     if (!title) return json({ error: 'Title is required' }, 400);
     const bodyHtml = body.bodyHtml !== undefined ? sanitizeKbHtml(String(body.bodyHtml)) : article.body_html;
+    const product = body.product !== undefined && article.kind === 'kb' ? parseKbProduct(body.product) : article.product;
     const row = await pool.query(
-      `UPDATE kb_articles SET title = $2, body_html = $3, updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [id, title.slice(0, 300), bodyHtml],
+      `UPDATE kb_articles SET title = $2, body_html = $3, product = $4, updated_at = NOW() WHERE id = $1 RETURNING *`,
+      [id, title.slice(0, 300), bodyHtml, product],
     );
     return json(formatArticle(row.rows[0], await loadTeams(), true, true));
   }
@@ -1057,6 +1078,7 @@ export async function handleKbApi(
   // published -- and that audience notified -- only when the approver approves.
   if (action === 'publish' && method === 'POST') {
     if (lockedForReview) return json({ error: 'This is already waiting for approval' }, 409);
+    if (article.kind === 'kb' && !parseKbProduct(article.product)) return json({ error: 'Choose a product type before publishing' }, 400);
     const access = await parseAccess(await req.json().catch(() => ({})));
     if ('error' in access) return json({ error: access.error }, 400);
 
@@ -1108,6 +1130,18 @@ export async function handleKbApi(
       [id, access.visibility, access.teams],
     );
     return json(formatArticle(row.rows[0], await loadTeams(), true, true));
+  }
+
+  // PATCH kb/articles/:id/product {product} -- file the article under a
+  // product type. Allowed in any status (including while pending, since it
+  // doesn't change what the approver reviews) and doesn't count as an edit.
+  if (action === 'product' && method === 'PATCH') {
+    if (article.kind !== 'kb') return json({ error: 'Only KB articles have a product type' }, 400);
+    const body: any = await req.json().catch(() => ({}));
+    const product = parseKbProduct(body.product);
+    if (!product) return json({ error: 'Choose a valid product type' }, 400);
+    const row = await pool.query(`UPDATE kb_articles SET product = $2 WHERE id = $1 RETURNING *`, [id, product]);
+    return json(formatArticle({ ...article, ...row.rows[0] }, await loadTeams(), true, true, canApprove(article)));
   }
 
   return json({ error: 'Method not allowed' }, 405);

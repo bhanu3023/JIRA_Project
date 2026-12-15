@@ -1,3 +1,4 @@
+import type { KbProduct } from '@/lib/kb-products';
 /** Same-origin `/api` uses the embedded dev mock unless you point at a real server (e.g. NEXT_PUBLIC_API_URL=http://localhost:4000/api). */
 const API_URL = (process.env.NEXT_PUBLIC_API_URL || '/api').replace(/\/$/, '');
 
@@ -506,10 +507,16 @@ class ApiClient {
   getKbArticle(id: string) {
     return this.request<KbArticle>(`/kb/articles/${encodeURIComponent(id)}`);
   }
-  createKbArticle(data: { title: string; bodyHtml: string; kind: KbKind }) {
+  getKbUntagged() {
+    return this.request<{ id: string; title: string; status: 'pending' | 'published'; publishedAt: string | null }[]>('/kb/untagged');
+  }
+  setKbProduct(id: string, product: KbProduct) {
+    return this.request<KbArticle>(`/kb/articles/${encodeURIComponent(id)}/product`, { method: 'PATCH', body: JSON.stringify({ product }) });
+  }
+  createKbArticle(data: { title: string; bodyHtml: string; kind: KbKind; product?: KbProduct | null }) {
     return this.request<KbArticle>('/kb/articles', { method: 'POST', body: JSON.stringify(data) });
   }
-  updateKbArticle(id: string, data: { title?: string; bodyHtml?: string }) {
+  updateKbArticle(id: string, data: { title?: string; bodyHtml?: string; product?: KbProduct | null }) {
     return this.request<KbArticle>(`/kb/articles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
   }
   publishKbArticle(id: string, access: KbAccess) {
@@ -713,6 +720,7 @@ export type TestCaseSummary = {
 };
 export type TestCase = TestCaseSummary & { description: string | null; steps: TestStep[]; attachments: TestCaseAttachment[] };
 
+export type { KbProduct } from '@/lib/kb-products';
 export type KbTeam = { key: string; name: string; memberCount: number };
 export type KbAccess = { visibility: 'org' | 'teams'; teams: string[] };
 // 'kb' = KB article, 'release' = release note. Same features, separate lists.
@@ -721,6 +729,7 @@ export type KbArticle = {
   id: string;
   kind: KbKind;
   title: string;
+  product: KbProduct | null; // KB articles only; null = not chosen yet
   bodyHtml?: string;
   excerpt?: string;
   // 'pending' = submitted, waiting for the author's manager to approve.
