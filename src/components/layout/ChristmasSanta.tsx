@@ -2,8 +2,8 @@
 
 // Santa in his sleigh, pulled by two reindeer, flying back and forth along
 // the bottom of the screen during the festive season and dropping presents
-// from the back of the sleigh as he goes. Drag the sleigh anywhere: once
-// let go, it rests a moment, glides back down to the bottom and carries on.
+// from the back of the sleigh as he goes. Drag the sleigh anywhere: the
+// moment it's let go it keeps flying, gliding back down to the bottom.
 // The small x (on hover) hides it for the rest of the season, saved in this
 // browser. Pure SVG + CSS, no image assets.
 import { useEffect, useRef, useState } from 'react';
@@ -16,7 +16,7 @@ const H = 80;
 const GROUND = 44;        // how high above the bottom edge it flies
 const SPEED = 70;         // px per second
 const GIFT_EVERY_MS = 700;
-const REST_MS = 1200;     // pause where it was dropped before flying home
+const RETURN_RATE = 6;    // how fast it glides back down after a drag (1/s)
 const GIFT_COLORS: [string, string][] = [['#e53e3e', '#f6c343'], ['#22a06b', '#ffffff'], ['#4a69e2', '#f6c343'], ['#8b5cf6', '#ffffff'], ['#f97316', '#22a06b'], ['#ec4899', '#ffffff']];
 
 // The season a date belongs to, e.g. "2026" for Dec 2026 - 6 Jan 2027.
@@ -127,7 +127,7 @@ function GiftSvg({ box, ribbon }: { box: string; ribbon: string }) {
   );
 }
 
-type Mode = 'fly' | 'drag' | 'rest' | 'return';
+type Mode = 'fly' | 'drag' | 'return';
 type Gift = { id: number; x: number; y: number; dx: number; dy: number; rot: number; colors: [string, string] };
 
 export default function ChristmasSanta() {
@@ -141,7 +141,6 @@ export default function ChristmasSanta() {
   const [gifts, setGifts] = useState<Gift[]>([]);
   const sleighRef = useRef<HTMLDivElement>(null);
   const st = useRef({ x: 0, y: 0, dir: -1 as 1 | -1, mode: 'fly' as Mode, grabDx: 0, grabDy: 0, ready: false });
-  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const giftId = useRef(0);
 
@@ -181,9 +180,14 @@ export default function ChristmasSanta() {
           s.y = homeY + Math.sin(now / 320) * 3;
         }
       } else if (s.mode === 'return') {
-        s.x = Math.min(Math.max(s.x, minX), maxX);
-        s.y += (homeY - s.y) * Math.min(1, dt * 3.5);
-        if (Math.abs(homeY - s.y) < 1.5) { s.y = homeY; s.mode = 'fly'; }
+        // Keeps flying straight away while it glides back down. Dropped past
+        // a tree, it turns and flies back in rather than jumping.
+        if (s.x < minX && s.dir !== 1) { s.dir = 1; setFacing(1); }
+        else if (s.x > maxX && s.dir !== -1) { s.dir = -1; setFacing(-1); }
+        if (!reduced) s.x += s.dir * SPEED * dt;
+        s.y += (homeY - s.y) * Math.min(1, dt * RETURN_RATE);
+        const inRange = s.x >= minX && s.x <= maxX;
+        if (Math.abs(homeY - s.y) < 1.5 && (inRange || reduced)) { s.y = homeY; s.mode = 'fly'; }
       }
       if (sleighRef.current) sleighRef.current.style.transform = `translate(${s.x}px, ${s.y}px)`;
       raf = requestAnimationFrame(tick);
@@ -214,7 +218,6 @@ export default function ChristmasSanta() {
   }, [visible]);
 
   useEffect(() => () => {
-    if (restTimer.current) clearTimeout(restTimer.current);
     if (greetTimer.current) clearTimeout(greetTimer.current);
   }, []);
 
@@ -228,7 +231,6 @@ export default function ChristmasSanta() {
     s.mode = 'drag';
     s.grabDx = e.clientX - s.x;
     s.grabDy = e.clientY - s.y;
-    if (restTimer.current) clearTimeout(restTimer.current);
     setDragging(true);
     setGreeting(true);
     if (greetTimer.current) clearTimeout(greetTimer.current);
@@ -244,9 +246,8 @@ export default function ChristmasSanta() {
   const onPointerUp = () => {
     const s = st.current;
     if (s.mode !== 'drag') return;
-    s.mode = 'rest';
+    s.mode = 'return';
     setDragging(false);
-    restTimer.current = setTimeout(() => { if (st.current.mode === 'rest') st.current.mode = 'return'; }, REST_MS);
   };
 
   const hide = (e: React.MouseEvent) => {
