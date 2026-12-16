@@ -763,7 +763,7 @@ export default function Sidebar() {
           <div className="mx-4 my-4 h-px bg-gray-200" />
 
           <div className="mb-2.5 flex items-center justify-between px-4">
-            <span className="text-[10.5px] font-semibold uppercase tracking-wide text-gray-500">Spaces</span>
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-gray-400">Spaces</span>
             {isPrivileged && (
               <Link
                 href="/spaces?create=true"
@@ -792,14 +792,15 @@ export default function Sidebar() {
                     }
                   }}
                   className={cn(
-                    'flex items-center gap-2.5 rounded-md border border-transparent px-3 py-2 text-[13px] transition-all',
+                    'relative flex items-center gap-3 rounded-lg px-2.5 py-[7px] text-[13px] font-medium transition-colors',
                     isThisSpaceActive
-                      ? 'border-gray-200 bg-blue-50 font-semibold text-jira-dark shadow-sm'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900',
+                      ? 'bg-white font-semibold text-indigo-700 shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-indigo-100'
+                      : 'text-gray-600 hover:bg-white/80 hover:text-gray-900',
                   )}
                 >
+                  {isThisSpaceActive && <span aria-hidden="true" className="absolute -left-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-indigo-600" />}
                   <SpaceIcon icon={space.icon} spaceKey={space.key} spaceName={space.name} spaceType={space.type} size="sm" />
-                  <span className="flex-1 truncate text-[12.5px]">{space.name}</span>
+                  <span className="flex-1 truncate">{space.name}</span>
                   {isThisSpaceActive && (
                     <ChevronDown size={12} className={cn('text-gray-400 transition-transform flex-shrink-0', collapsedSpaces.has(space.key) ? '-rotate-90' : '')} />
                   )}

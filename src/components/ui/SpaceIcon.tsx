@@ -21,11 +21,22 @@ function parseIcon(icon?: string | null): { emoji: string; bg: string } | null {
   return null;
 }
 
-const TYPE_GRADIENTS: Record<string, string> = {
-  scrum:        'linear-gradient(135deg, #2563eb, #1d4ed8)',
-  kanban:       'linear-gradient(135deg, #7c3aed, #6d28d9)',
-  service_desk: 'linear-gradient(135deg, #1264A3, #1565C0)',
-};
+const SPACE_TONES: { bg: string; fg: string; ring: string }[] = [
+  { bg: '#EEF2FF', fg: '#4338CA', ring: '#C7D2FE' }, // indigo
+  { bg: '#ECFEFF', fg: '#0E7490', ring: '#A5F3FC' }, // cyan
+  { bg: '#F0FDF4', fg: '#15803D', ring: '#BBF7D0' }, // green
+  { bg: '#FFF7ED', fg: '#C2410C', ring: '#FED7AA' }, // orange
+  { bg: '#FDF2F8', fg: '#BE185D', ring: '#FBCFE8' }, // pink
+  { bg: '#F5F3FF', fg: '#6D28D9', ring: '#DDD6FE' }, // violet
+  { bg: '#EFF6FF', fg: '#1D4ED8', ring: '#BFDBFE' }, // blue
+  { bg: '#FEFCE8', fg: '#A16207', ring: '#FEF08A' }, // amber
+];
+
+function hashKey(key: string): number {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.toUpperCase().charCodeAt(i)) >>> 0;
+  return h;
+}
 
 function getNameInitials(name?: string | null, key?: string): string {
   if (name && name.trim()) {
@@ -52,15 +63,16 @@ export default function SpaceIcon({ icon, spaceKey, spaceName, spaceType, size =
     );
   }
 
-  // Fallback: gradient background with bold 2-letter initials — always 7px
-  const gradient = spaceType
-    ? TYPE_GRADIENTS[spaceType] || 'linear-gradient(135deg, #1264A3, #1565C0)'
-    : 'linear-gradient(135deg, #1264A3, #1565C0)';
+  // Fallback: initials on a soft tint. Each space gets its own colour, picked
+  // from its key, so spaces are easy to tell apart and keep the same colour on
+  // every page.
+  const tone = SPACE_TONES[hashKey(spaceKey || spaceName || '') % SPACE_TONES.length];
+  const fontSize = size === 'lg' ? '13px' : size === 'md' ? '11px' : '9.5px';
 
   return (
     <span
-      className={`${dim} flex items-center justify-center flex-shrink-0 font-bold text-white ${className}`}
-      style={{ background: gradient, fontSize: '7px', letterSpacing: '0.02em' }}
+      className={`${dim} flex items-center justify-center flex-shrink-0 font-bold ${className}`}
+      style={{ background: tone.bg, color: tone.fg, boxShadow: `inset 0 0 0 1px ${tone.ring}`, fontSize, letterSpacing: '0.02em' }}
     >
       {getNameInitials(spaceName, spaceKey)}
     </span>
