@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { getRecentItems } from '@/lib/recent-items';
+import { getDailyQuote } from '@/lib/daily-quote';
 
 /** Animated count-up — runs every time the component mounts (every Home visit).
  *  Counts from 0 → target with ease-out over `duration` ms. */
@@ -343,8 +344,9 @@ export default function DashboardPage() {
             <h1 className="mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-gray-900">
               {greeting}, <span className="text-indigo-600">{user?.firstName}</span>
             </h1>
-            <p className="mt-0.5 text-[13px] text-gray-500">
-              {hour < 12 ? 'Here is what needs your attention today.' : hour < 18 ? 'Here is where your tickets stand this afternoon.' : 'Here is where things stand before you wrap up.'}
+            <p className="mt-1.5 flex items-center gap-2 text-[13px] italic text-gray-500">
+              <span aria-hidden="true" className="h-3.5 w-[3px] shrink-0 rounded-full bg-indigo-300" />
+              {getDailyQuote()}
             </p>
           </div>
         </div>
