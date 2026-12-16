@@ -119,7 +119,7 @@ export default function LiveActivity() {
       e.people.push(u);
       byKey.set(u.issueKey, e);
     }
-    return [...byKey.values()].filter((t) => t.people.length > 1).sort((a, b) => b.people.length - a.people.length);
+    return Array.from(byKey.values()).filter((t) => t.people.length > 1).sort((a, b) => b.people.length - a.people.length);
   }, [online]);
   const ticketsOpen = new Set(online.map((u) => u.issueKey).filter(Boolean)).size;
 
