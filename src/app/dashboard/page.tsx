@@ -6,6 +6,7 @@ import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { getRecentItems } from '@/lib/recent-items';
 import { getDailyQuote } from '@/lib/daily-quote';
+import ChristmasCountdown from '@/components/dashboard/ChristmasCountdown';
 
 /** Animated count-up — runs every time the component mounts (every Home visit).
  *  Counts from 0 → target with ease-out over `duration` ms. */
@@ -369,6 +370,8 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      <ChristmasCountdown firstName={user?.firstName} resolved={resolvedTodayCount} open={openIssuesCount} />
 
       {/* Stats row */}
       <StatCards
