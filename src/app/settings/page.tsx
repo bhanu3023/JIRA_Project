@@ -2521,7 +2521,7 @@ function SettingsContent() {
                                 {/* who this menu is for */}
                                 <div className="flex items-center gap-2.5 border-b border-gray-100 bg-gray-50/70 px-3.5 py-2.5">
                                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[11px] font-semibold text-indigo-700">
-                                    {getInitials(`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email)}
+                                    {getInitials(u.firstName || u.email, u.lastName)}
                                   </div>
                                   <div className="min-w-0">
                                     <p className="truncate text-[13px] font-semibold text-gray-900">{`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email}</p>

@@ -36,7 +36,7 @@ function Avatar({ name, url }: { name: string; url: string | null }) {
   if (url) return <img src={url} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover" />;
   return (
     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[12px] font-semibold text-indigo-700">
-      {getInitials(name)}
+      {getInitials(name.split(" ")[0], name.split(" ").slice(1).pop())}
     </span>
   );
 }
