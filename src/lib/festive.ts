@@ -6,7 +6,11 @@ import { useEffect, useState } from 'react';
 // December through Jan 6 and off again after, so nobody has to remember to
 // rip them out. Anyone who finds them distracting can turn them off for
 // their own browser from the profile menu.
-const OPT_OUT_KEY = 'festive_effects_off';
+// v2: the switch used to be in everyone's profile menu, and people who turned
+// it off then were stuck with it off once the switch became admin-only. A new
+// key resets every old opt-out, so the theme shows for everyone again; only
+// admins (who still have the switch) can turn it off from here on.
+const OPT_OUT_KEY = 'festive_effects_off_v2';
 const CHANGE_EVENT = 'festive-change';
 
 export function isFestiveSeason(d: Date = new Date()): boolean {
