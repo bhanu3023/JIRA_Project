@@ -29,36 +29,124 @@ const CSS = `
 @media (prefers-reduced-motion: reduce) { .xtree-light, .xtree-star, .xtree-bubble, .xtree-label, .xtree-dot, .xtree-punch { animation: none; } }
 `;
 
-const LIGHTS: [number, number, string][] = [
-  [52, 36, '#ef4444'], [44, 50, '#3b82f6'], [60, 52, '#facc15'],
-  [36, 68, '#22d3ee'], [52, 66, '#ec4899'], [68, 70, '#f97316'],
-  [30, 88, '#facc15'], [46, 86, '#ef4444'], [62, 90, '#8b5cf6'], [76, 88, '#3b82f6'],
-  [24, 108, '#ec4899'], [40, 106, '#22d3ee'], [56, 110, '#facc15'], [72, 106, '#ef4444'], [84, 110, '#22c55e'],
+// Realistic pine: each tier is filled with hundreds of short needle strokes in
+// several greens (darker at the core, lighter at the tips), drooping outward
+// from the trunk line. Warm fairy lights hang on a thin wire that spirals
+// round the tree, each with a soft glow, twinkling on staggered timers.
+// Glass baubles with a highlight, a glowing star and presents finish it.
+// Everything is generated from a fixed seed, so server and browser draw the
+// same tree (no hydration mismatch).
+function seeded(seed: number) {
+  let s = seed;
+  return () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+}
+
+type Needle = { x1: number; y1: number; x2: number; y2: number; c: string; w: number };
+const NEEDLE_GREENS = ['#0b3d1f', '#0f4d27', '#14602f', '#1a7339', '#228644', '#2f9a52', '#3fae62'];
+
+const NEEDLES: Needle[] = (() => {
+  const rnd = seeded(20261225);
+  const out: Needle[] = [];
+  // tiers: [topY, bottomY, halfWidthAtBottom]
+  const tiers: [number, number, number][] = [[14, 52, 26], [30, 76, 36], [48, 100, 44], [66, 124, 50]];
+  for (const [top, bottom, half] of tiers) {
+    const rows = Math.round((bottom - top) / 1.6);
+    for (let r = 0; r <= rows; r++) {
+      const t = r / rows;
+      const y = top + (bottom - top) * t;
+      const w = half * t;
+      const perSide = 2 + Math.round(t * 7);
+      for (let side = -1; side <= 1; side += 2) {
+        for (let k = 0; k < perSide; k++) {
+          const startX = 52 + side * w * (k / perSide) * rnd();
+          const reach = 4 + rnd() * 6;
+          const endX = Math.min(52 + w, Math.max(52 - w, startX + side * reach));
+          const droop = 1.5 + rnd() * 3 + t * 2;
+          const outer = Math.abs(endX - 52) / Math.max(1, w);
+          const shade = Math.min(NEEDLE_GREENS.length - 1, Math.floor(outer * 4 + rnd() * 3));
+          out.push({ x1: startX, y1: y - rnd() * 1.5, x2: endX, y2: y + droop, c: NEEDLE_GREENS[shade], w: 0.7 + rnd() * 0.6 });
+        }
+      }
+    }
+  }
+  return out;
+})();
+
+const FAIRY_WARM = ['#fff3c4', '#ffe08a', '#ffd166', '#fff7e0'];
+// Points along a wire that wraps the tree in three loose swags.
+const WIRE: [number, number][][] = [
+  [[34, 44], [44, 49], [52, 50], [60, 49], [70, 43]],
+  [[24, 68], [36, 74], [52, 76], [66, 74], [80, 67]],
+  [[16, 92], [30, 99], [52, 101], [72, 98], [88, 91]],
+  [[10, 114], [28, 121], [52, 123], [76, 120], [94, 113]],
+];
+const FAIRY: [number, number, string][] = WIRE.flatMap((swag, s) =>
+  swag.map(([x, y], i) => [x, y + 1.5, FAIRY_WARM[(s + i) % FAIRY_WARM.length]] as [number, number, string]),
+);
+const BAUBLES: [number, number, string][] = [
+  [46, 38, '#dc2626'], [58, 60, '#2563eb'], [40, 62, '#d4a017'], [62, 86, '#dc2626'],
+  [36, 88, '#7c3aed'], [50, 110, '#d4a017'], [26, 108, '#2563eb'], [78, 106, '#dc2626'],
 ];
 
 function TreeSvg({ mirror }: { mirror?: boolean }) {
   return (
     <svg viewBox="0 0 104 150" width={TREE_W} height={TREE_H} aria-hidden="true"
       style={{ transform: mirror ? 'scaleX(-1)' : undefined, overflow: 'visible' }}>
+      <defs>
+        <radialGradient id="xtree-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fff6d5" stopOpacity="0.95" />
+          <stop offset="45%" stopColor="#ffd166" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#ffd166" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="xtree-shade" cx="50%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="#000" stopOpacity="0" />
+          <stop offset="100%" stopColor="#000" stopOpacity="0.28" />
+        </radialGradient>
+        <radialGradient id="xtree-glass" cx="35%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="#fff" stopOpacity="0.85" />
+          <stop offset="30%" stopColor="#fff" stopOpacity="0.15" />
+          <stop offset="100%" stopColor="#000" stopOpacity="0.25" />
+        </radialGradient>
+      </defs>
       {/* snow under the tree */}
       <ellipse cx="52" cy="144" rx="50" ry="6" fill="#ffffff" stroke="#e2e8f0" />
       {/* trunk */}
-      <rect x="46" y="118" width="12" height="18" rx="2" fill="#7c4a1e" />
-      {/* tiers, back to front */}
-      <polygon points="52,18 80,58 24,58" fill="#166534" />
-      <polygon points="52,34 88,80 16,80" fill="#15803d" />
-      <polygon points="52,54 96,104 8,104" fill="#166534" />
-      <polygon points="52,74 102,124 2,124" fill="#15803d" />
-      {/* tinsel swags */}
-      <path d="M30 56 Q52 66 76 54" stroke="#fde68a" strokeWidth="2" fill="none" />
-      <path d="M22 78 Q52 92 84 76" stroke="#fde68a" strokeWidth="2" fill="none" />
-      <path d="M14 102 Q52 118 92 100" stroke="#fde68a" strokeWidth="2" fill="none" />
-      {/* twinkling ornaments, on staggered timers */}
-      {LIGHTS.map(([x, y, c], i) => (
-        <circle key={i} className="xtree-light" cx={x} cy={y} r="3.2" fill={c}
-          style={{ animationDelay: `${(i * 0.37) % 1.6}s`, filter: `drop-shadow(0 0 2px ${c})` }} />
+      <rect x="46" y="118" width="12" height="18" rx="2" fill="#6b3f1a" />
+      <rect x="46" y="118" width="4" height="18" fill="#8a5a2b" opacity="0.6" />
+      {/* dark body so gaps between needles read as depth, not holes */}
+      <polygon points="52,14 78,52 26,52" fill="#0a3319" />
+      <polygon points="52,30 88,76 16,76" fill="#0a3319" />
+      <polygon points="52,48 96,100 8,100" fill="#0a3319" />
+      <polygon points="52,66 102,124 2,124" fill="#0a3319" />
+      {/* needles */}
+      <g strokeLinecap="round">
+        {NEEDLES.map((n, i) => (
+          <line key={i} x1={n.x1} y1={n.y1} x2={n.x2} y2={n.y2} stroke={n.c} strokeWidth={n.w} />
+        ))}
+      </g>
+      {/* soft shading toward the edges */}
+      <polygon points="52,12 104,126 0,126" fill="url(#xtree-shade)" />
+      {/* light wire */}
+      {WIRE.map((pts, i) => (
+        <polyline key={i} points={pts.map((p) => p.join(',')).join(' ')} fill="none" stroke="#1f2937" strokeWidth="0.5" opacity="0.7" />
       ))}
-      {/* star */}
+      {/* glass baubles */}
+      {BAUBLES.map(([x, y, c], i) => (
+        <g key={i}>
+          <circle cx={x} cy={y} r="3.6" fill={c} />
+          <circle cx={x} cy={y} r="3.6" fill="url(#xtree-glass)" />
+          <rect x={x - 1} y={y - 5} width="2" height="1.6" rx="0.4" fill="#d4af37" />
+        </g>
+      ))}
+      {/* warm fairy lights with glow */}
+      {FAIRY.map(([x, y, c], i) => (
+        <g key={i} className="xtree-light" style={{ animationDelay: `${(i * 0.41) % 1.6}s` }}>
+          <circle cx={x} cy={y} r="5.5" fill="url(#xtree-glow)" />
+          <circle cx={x} cy={y} r="1.5" fill={c} />
+        </g>
+      ))}
+      {/* star with halo */}
+      <circle cx="52" cy="14" r="11" fill="url(#xtree-glow)" className="xtree-light" />
       <polygon className="xtree-star" points="52,2 56,12 67,12 58,18.5 61.5,29 52,23 42.5,29 46,18.5 37,12 48,12" fill="#facc15" stroke="#eab308" strokeWidth="1" />
       {/* presents */}
       <rect x="14" y="124" width="22" height="18" rx="2" fill="#dc2626" />
