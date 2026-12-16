@@ -151,8 +151,28 @@ function escapeStrayAngleBrackets(html: string): string {
     return `&lt;${slash}${tagName || ''}`;
   });
 }
-function sanitizeRichText(html: string | null | undefined): string {
-  if (!html) return '';
+// The rich-text editor shows an "Uploading "file.xlsx"…" / "Uploading pasted
+// image…" chip while a file uploads. If a save slips in before the upload
+// finishes (or on any save path without the browser-side check), that chip
+// used to be stored as part of the ticket text (CF-36157). Every rich-text
+// save goes through sanitizeRichText, so strip any such chip here: the
+// marked ones (data-rte-upload / id="up-...") and, for older shapes, any
+// span whose whole text is an "Uploading …" label.
+const UPLOAD_PLACEHOLDER_RE = [
+  /<span\b[^>]*\bdata-rte-upload=["'][^"']*["'][^>]*>[\s\S]*?<\/span>(?:&nbsp;| )?/gi,
+  /<span\b[^>]*\bid=["']up-[a-z0-9]+["'][^>]*>[\s\S]*?<\/span>(?:&nbsp;| )?/gi,
+  /<span\b[^>]*>\s*Uploading\s+(?:(?:&quot;|")[^<]*?(?:&quot;|")(?:\s*\d{1,3}%)?|pasted image)\s*(?:…|&hellip;|\.\.\.)?\s*<\/span>(?:&nbsp;| )?/gi,
+];
+function stripUploadPlaceholders(html: string): string {
+  let out = html;
+  for (const re of UPLOAD_PLACEHOLDER_RE) out = out.replace(re, '');
+  return out;
+}
+
+function sanitizeRichText(rawHtml: string | null | undefined): string {
+  if (!rawHtml) return '';
+  const html = stripUploadPlaceholders(rawHtml);
+  if (!html.trim()) return '';
   const sanitized = sanitizeHtml(escapeStrayAngleBrackets(html), RICH_TEXT_SANITIZE_OPTIONS);
   // Safety net for the exact CF-33365/CF-33620 failure class this file has
   // already fought twice (see the long comment above escapeStrayAngleBrackets):
