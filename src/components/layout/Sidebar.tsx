@@ -659,7 +659,7 @@ export default function Sidebar() {
     return (
       <>
       {mobileBackdrop}
-      <aside className={`fixed left-0 top-0 z-40 flex h-full w-[60px] flex-col items-center gap-1 border-r border-blue-900/20 bg-[#0129AC] py-3 transition-transform duration-200 ${mobileTranslateClass}`}>
+      <aside className={`fixed left-0 top-0 z-40 flex h-full w-[60px] flex-col items-center gap-1 border-r border-black/20 brand-bar py-3 transition-transform duration-200 ${mobileTranslateClass}`}>
         <Link href="/dashboard" className="mb-1">
           <div className="flex h-9 w-9 items-center justify-center rounded-md bg-white/15 ring-1 ring-white/20">
             <img src="/neutara-logo.png" alt="Neutara" className="h-7 w-7 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
@@ -705,7 +705,7 @@ export default function Sidebar() {
     <>
     {mobileBackdrop}
     <aside className={`fixed left-0 top-0 z-40 flex h-full w-72 select-none flex-col border-r border-[#DFE1E6] bg-[#F7F8F9] shadow-sm transition-transform duration-200 dark:border-slate-700 dark:bg-slate-900 ${mobileTranslateClass}`}>
-      <div className="flex h-14 flex-shrink-0 items-center bg-[#0129AC] px-4">
+      <div className="flex h-14 flex-shrink-0 items-center brand-bar px-4">
         <Link href="/dashboard" className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-white/15">
             <img

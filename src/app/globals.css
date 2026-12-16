@@ -82,3 +82,12 @@ html.dark {
 .drag-over {
   @apply ring-2 ring-violet-400 bg-violet-50;
 }
+
+/* Brand bar: the same deep purple as the Home page Christmas card. Anchored
+   to the viewport (background-attachment: fixed) so the sidebar's logo strip
+   and the top header read as one continuous band with no colour seam. */
+.brand-bar {
+  background-color: #2c1491;
+  background-image: linear-gradient(100deg, #4b2bd1 0%, #2c1491 42%, #170a5c 100%);
+  background-attachment: fixed;
+}

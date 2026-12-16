@@ -222,7 +222,7 @@ export default function Header() {
         bar while staying below real modals (Create Task's z-50 backdrop,
         the z-[9999] dropdowns elsewhere), so ordering there is unaffected.
       */}
-      <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-blue-900/30 bg-[#0129AC] px-5 shadow-md">
+      <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-black/20 brand-bar px-5 shadow-md">
         {/* Opens the off-canvas mobile sidebar (see Sidebar.tsx) -- the
             sidebar's own toggle button is inside the sidebar itself, which
             is exactly what's hidden off-screen on mobile until this opens
