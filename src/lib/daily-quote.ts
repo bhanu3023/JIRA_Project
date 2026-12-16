@@ -64,10 +64,14 @@ const DAILY_QUOTES: string[] = [
   'End the day with a clean hand-off and a clear head.',
 ];
 
-/** The line for a given day (defaults to today, in the viewer's local time). */
-export function getDailyQuote(date: Date = new Date()): string {
+/**
+ * The line for a given day (defaults to today, in the viewer's local time).
+ * `offset` steps forward through the list from that day's line — the
+ * dashboard uses it when someone clicks the quote to see another one.
+ */
+export function getDailyQuote(date: Date = new Date(), offset = 0): string {
   const dayNumber = Math.floor(
     Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000,
   );
-  return DAILY_QUOTES[dayNumber % DAILY_QUOTES.length];
+  return DAILY_QUOTES[(dayNumber + offset) % DAILY_QUOTES.length];
 }

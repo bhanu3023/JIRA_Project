@@ -146,6 +146,7 @@ export default function DashboardPage() {
       .catch(() => {});
   }, [user?.id]);
   const [showWelcome, setShowWelcome] = useState(false);
+  const [quoteOffset, setQuoteOffset] = useState(0);
   // Increments every time this page mounts → forces StatCards to remount and re-animate
   const [animKey, setAnimKey] = useState(0);
   useEffect(() => { setAnimKey(k => k + 1); }, []);
@@ -344,10 +345,19 @@ export default function DashboardPage() {
             <h1 className="mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-gray-900">
               {greeting}, <span className="text-indigo-600">{user?.firstName}</span>
             </h1>
-            <p className="mt-1.5 flex items-center gap-2 text-[13.5px] font-semibold italic text-gray-700">
-              <span aria-hidden="true" className="h-3.5 w-[3px] shrink-0 rounded-full bg-indigo-300" />
-              {getDailyQuote()}
-            </p>
+            <button
+              type="button"
+              onClick={() => setQuoteOffset((n) => n + 1)}
+              title="Click for another quote"
+              className="group mt-1.5 flex items-center gap-2 rounded-md text-left text-[13.5px] font-semibold italic text-gray-700 transition-colors hover:text-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+            >
+              <span aria-hidden="true" className="h-3.5 w-[3px] shrink-0 rounded-full bg-indigo-300 transition-colors group-hover:bg-indigo-500" />
+              <span key={quoteOffset} className="animate-[quoteIn_.35s_ease-out]">{getDailyQuote(new Date(), quoteOffset)}</span>
+              <span className="ml-1 shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold not-italic text-indigo-600 ring-1 ring-indigo-100 transition-colors group-hover:bg-indigo-600 group-hover:text-white">
+                Click me!
+              </span>
+              <style>{`@keyframes quoteIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}`}</style>
+            </button>
           </div>
         </div>
         {user?.role === 'admin' && (
