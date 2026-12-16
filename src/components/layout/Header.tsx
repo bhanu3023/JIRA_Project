@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Fragment, useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { useTheme } from 'next-themes';
@@ -351,35 +351,53 @@ export default function Header() {
           {showNotifications && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setShowNotifications(false)} />
-              <div className="absolute right-0 top-full z-50 mt-2 max-h-96 w-80 snap-y snap-proximity overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
+              <div className="absolute right-0 top-full z-50 mt-2 max-h-[30rem] w-[360px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-xl">
                 {/* z-10 is load-bearing: without it, a scrolled notification item (later
                     in DOM order than this header, so painted after it by default) renders
                     ON TOP of this sticky header instead of underneath it -- its title text
                     visibly bled above/through "Notifications" once the list was scrolled. */}
-                <div className="sticky top-0 z-10 flex items-center justify-between rounded-t-lg border-b border-gray-200 bg-white px-4 py-3">
-                  <span className="text-[15px] font-semibold text-jira-dark">Notifications</span>
-                  <button
-                    onClick={() => markAllNotificationsRead()}
-                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800"
-                  >
-                    Mark all read
-                  </button>
+                <div className="sticky top-0 z-10 flex items-center justify-between rounded-t-xl border-b border-gray-100 bg-white px-4 py-3">
+                  <span className="flex items-center gap-2">
+                    <span className="text-[15px] font-semibold text-jira-dark">Notifications</span>
+                    {unreadCount > 0 && (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 ring-1 ring-blue-100">{unreadCount} new</span>
+                    )}
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      onClick={() => markAllNotificationsRead()}
+                      className="rounded-md px-2 py-1 text-[11.5px] font-semibold text-blue-600 transition-colors hover:bg-blue-50 hover:text-blue-800"
+                    >
+                      Mark all read
+                    </button>
+                  )}
                 </div>
                 {notifications.length === 0 ? (
-                  <div className="p-8 text-center">
-                    <Bell size={24} className="mx-auto mb-2 text-gray-300" />
-                    <p className="text-[13px] text-gray-500">All caught up!</p>
+                  <div className="px-8 py-10 text-center">
+                    <span className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-gray-50">
+                      <Bell size={20} className="text-gray-300" />
+                    </span>
+                    <p className="text-[13.5px] font-medium text-gray-700">You’re all caught up</p>
+                    <p className="mt-0.5 text-[12px] text-gray-400">New updates on your tickets will show here.</p>
                   </div>
                 ) : (
-                  notifications.slice(0, 50).map((n) => (
+                  notifications.slice(0, 50).map((n, i, list) => {
+                    // Group label (Today / Yesterday / Earlier) before the first item of each group.
+                    const dayGroup = (iso: string) => {
+                      const d = new Date(iso); const now = new Date();
+                      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                      const t = d.getTime();
+                      return t >= start ? 'Today' : t >= start - 86_400_000 ? 'Yesterday' : 'Earlier';
+                    };
+                    const group = dayGroup(n.createdAt);
+                    const showLabel = i === 0 || dayGroup(list[i - 1].createdAt) !== group;
+                    return (
+                    <Fragment key={n.id}>
+                    {showLabel && (
+                      <p className="bg-gray-50/80 px-4 pb-1.5 pt-2.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-gray-400">{group}</p>
+                    )}
                     <div
-                      key={n.id}
-                      // snap-start + scroll-mt so scrolling settles on a full item
-                      // instead of stopping mid-item with its title tucked behind
-                      // the sticky "Notifications" header above — scroll-mt offsets
-                      // the snap point by the header's own height so the item's
-                      // title lands just below it, not underneath it.
-                      className={`group relative snap-start scroll-mt-12 border-b border-gray-100 px-4 py-3 transition-colors hover:bg-gray-50 ${!n.isRead ? 'bg-blue-50/50' : ''}`}
+                      className={`group relative border-b border-gray-100 px-4 py-3 transition-colors hover:bg-gray-50 ${!n.isRead ? 'bg-blue-50/40' : ''}`}
                     >
                       <div className="flex items-start gap-2">
                         {/* Blue dot for unread */}
@@ -394,7 +412,7 @@ export default function Header() {
                             closeAll();
                           }}
                         >
-                          <p className="text-[13px] font-semibold text-gray-900 leading-snug">{n.title}</p>
+                          <p className={`text-[13px] leading-snug ${!n.isRead ? 'font-semibold text-gray-900' : 'font-medium text-gray-700'}`}>{n.title}</p>
                           {n.message && (
                             <p className="mt-0.5 truncate text-[11px] text-gray-500">{n.message}</p>
                           )}
@@ -412,7 +430,9 @@ export default function Header() {
                         )}
                       </div>
                     </div>
-                  ))
+                    </Fragment>
+                    );
+                  })
                 )}
               </div>
             </>
