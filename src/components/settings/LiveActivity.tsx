@@ -109,8 +109,23 @@ export default function LiveActivity() {
             <p className="mt-1 text-xs text-gray-400">People appear here as soon as they open any page.</p>
           </div>
         ) : (
+          <div className="space-y-5">
+          {([
+            ['online', 'Active now', 'Using the tool right now', 'bg-green-500'],
+            ['away', 'Away', 'Tool is open in a background tab', 'bg-amber-400'],
+          ] as const).map(([state, title, hint, dot]) => {
+            const group = online.filter((u) => u.state === state);
+            if (group.length === 0) return null;
+            return (
+          <div key={state}>
+            <div className="mb-2 flex items-center gap-2">
+              <span className={cn('h-2 w-2 rounded-full', dot)} />
+              <h3 className="text-[13px] font-semibold text-gray-800">{title}</h3>
+              <span className="text-[12px] font-medium text-gray-400">{group.length}</span>
+              <span className="text-[12px] text-gray-400">· {hint}</span>
+            </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {online.map((u) => (
+            {group.map((u) => (
               <button
                 key={u.userId}
                 type="button"
@@ -149,6 +164,10 @@ export default function LiveActivity() {
                 </div>
               </button>
             ))}
+          </div>
+          </div>
+            );
+          })}
           </div>
         )}
       </section>
