@@ -44,3 +44,9 @@ db-backup/*.dump
 neutara_db_dump.sql.gz
 
 .env.local
+
+# Production database dumps/backups -- never commit
+/jiradb.dump
+/neutara_db_backup.sql
+*.dump
+*_db_backup.sql
