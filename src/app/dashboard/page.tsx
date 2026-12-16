@@ -344,7 +344,7 @@ export default function DashboardPage() {
             <h1 className="mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-gray-900">
               {greeting}, <span className="text-indigo-600">{user?.firstName}</span>
             </h1>
-            <p className="mt-1.5 flex items-center gap-2 text-[13px] italic text-gray-500">
+            <p className="mt-1.5 flex items-center gap-2 text-[13.5px] font-semibold italic text-gray-700">
               <span aria-hidden="true" className="h-3.5 w-[3px] shrink-0 rounded-full bg-indigo-300" />
               {getDailyQuote()}
             </p>
