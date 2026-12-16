@@ -18,6 +18,19 @@ const GROUND = 44;        // how high above the bottom edge it flies
 const SPEED = 70;         // px per second
 const GIFT_EVERY_MS = 700;
 const RETURN_RATE = 6;    // how fast it glides back down after a drag (1/s)
+const TYPING_GRACE_MS = 1500; // how long after leaving a field before he comes back
+// Input types that aren't typing, so focusing them doesn't hide Santa.
+const NON_TEXT_INPUTS = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image', 'hidden']);
+
+// True when the focused element is somewhere the user types or picks a value.
+function isTypingTarget(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') return !NON_TEXT_INPUTS.has(((el as HTMLInputElement).type || 'text').toLowerCase());
+  return false;
+}
 const GIFT_COLORS: [string, string][] = [['#e53e3e', '#f6c343'], ['#22a06b', '#ffffff'], ['#4a69e2', '#f6c343'], ['#8b5cf6', '#ffffff'], ['#f97316', '#22a06b'], ['#ec4899', '#ffffff']];
 
 const CSS = `
@@ -138,9 +151,42 @@ export default function ChristmasSanta() {
   const st = useRef({ x: 0, y: 0, dir: -1 as 1 | -1, mode: 'fly' as Mode, grabDx: 0, grabDy: 0, ready: false });
   const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const giftId = useRef(0);
+  // While the user is typing in a field Santa fades out and stops where he
+  // is, so he never flies across what they're writing.
+  const [typing, setTyping] = useState(false);
+  const typingRef = useRef(false);
 
   useEffect(() => {
     try { localStorage.removeItem(OLD_HIDE_KEY); } catch {}
+  }, []);
+
+  useEffect(() => {
+    let backTimer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      if (isTypingTarget(document.activeElement)) {
+        if (backTimer) { clearTimeout(backTimer); backTimer = null; }
+        typingRef.current = true;
+        setTyping(true);
+      } else if (typingRef.current && !backTimer) {
+        // A short wait, so tabbing from one field to the next doesn't flash him.
+        backTimer = setTimeout(() => {
+          backTimer = null;
+          if (isTypingTarget(document.activeElement)) return;
+          typingRef.current = false;
+          setTyping(false);
+        }, TYPING_GRACE_MS);
+      }
+    };
+    // focusout fires before the next element takes focus; check after it has.
+    const onFocusOut = () => setTimeout(check, 0);
+    document.addEventListener('focusin', check);
+    document.addEventListener('focusout', onFocusOut);
+    check();
+    return () => {
+      document.removeEventListener('focusin', check);
+      document.removeEventListener('focusout', onFocusOut);
+      if (backTimer) clearTimeout(backTimer);
+    };
   }, []);
 
   // Flight loop: moves the sleigh by writing its transform directly, so the
@@ -167,7 +213,9 @@ export default function ChristmasSanta() {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const { maxX, homeY } = bounds();
-      if (s.mode === 'fly') {
+      if (typingRef.current && s.mode !== 'drag') {
+        // Paused (and faded out) while the user types.
+      } else if (s.mode === 'fly') {
         if (reduced) {
           s.x = maxX; s.y = homeY;
         } else {
@@ -187,7 +235,7 @@ export default function ChristmasSanta() {
 
     // Presents drop from the back of the sleigh while it flies.
     const drop = reduced ? null : setInterval(() => {
-      if (s.mode !== 'fly' || document.hidden) return;
+      if (s.mode !== 'fly' || document.hidden || typingRef.current) return;
       if (s.x < -20 || s.x > window.innerWidth - W + 20) return; // off screen
       const rearX = s.dir === 1 ? s.x + 14 : s.x + W - 30;
       const startY = s.y + 40;
@@ -275,7 +323,13 @@ export default function ChristmasSanta() {
         onPointerCancel={onPointerUp}
         title="Drag me anywhere!"
         className={`group fixed left-0 top-0 z-40 select-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
-        style={{ width: W, height: H, touchAction: 'none' }}
+        style={{
+          width: W, height: H, touchAction: 'none',
+          opacity: typing ? 0 : 1,
+          pointerEvents: typing ? 'none' : undefined,
+          transition: 'opacity 0.3s ease',
+        }}
+        aria-hidden={typing || undefined}
       >
         {greeting && (
           <span
