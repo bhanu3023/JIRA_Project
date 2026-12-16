@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Activity, Eye, MousePointerClick, RefreshCw, X } from 'lucide-react';
+import { Activity, Eye, MousePointerClick, RefreshCw, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { getInitials, timeAgo, cn } from '@/lib/utils';
 
@@ -33,9 +33,9 @@ function durationSince(iso: string, nowMs: number) {
 }
 
 function Avatar({ name, url }: { name: string; url: string | null }) {
-  if (url) return <img src={url} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover" />;
+  if (url) return <img src={url} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" />;
   return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[12px] font-semibold text-indigo-700">
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[10.5px] font-semibold text-indigo-700">
       {getInitials(name)}
     </span>
   );
@@ -47,6 +47,14 @@ export default function LiveActivity() {
   const [loading, setLoading] = useState(false);
   const [personId, setPersonId] = useState<string | null>(null);
   const [kind, setKind] = useState<'all' | 'action' | 'view'>('all');
+  const [search, setSearch] = useState('');
+  type SortKey = 'name' | 'state' | 'where' | 'since' | 'action';
+  const [sortKey, setSortKey] = useState<SortKey>('state');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const toggleSort = (k: SortKey) => {
+    if (k === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortKey(k); setSortDir(k === 'action' ? 'desc' : 'asc'); }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -73,6 +81,27 @@ export default function LiveActivity() {
   const onlineCount = online.filter((u) => u.state === 'online').length;
   const awayCount = online.length - onlineCount;
   const feed = useMemo(() => (data?.feed ?? []).filter((f) => kind === 'all' || f.kind === kind), [data, kind]);
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = online.filter((u) => !q || [u.name, u.section, u.issueKey, u.issueSummary, u.lastAction].some((v) => v && v.toLowerCase().includes(q)));
+    const where = (u: OnlineUser) => (u.issueKey ? `${u.issueKey} ${u.issueSummary || ''}` : u.section || '');
+    const val = (u: OnlineUser): string | number => {
+      switch (sortKey) {
+        case 'name': return u.name.toLowerCase();
+        case 'state': return u.state === 'online' ? 0 : 1;
+        case 'where': return where(u).toLowerCase();
+        case 'since': return new Date(u.since).getTime();
+        case 'action': return u.lastActionAt ? new Date(u.lastActionAt).getTime() : 0;
+      }
+    };
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      const va = val(a), vb = val(b);
+      if (va < vb) return -dir;
+      if (va > vb) return dir;
+      return a.name.localeCompare(b.name);
+    });
+  }, [online, search, sortKey, sortDir]);
   const personName = personId ? (online.find((u) => u.userId === personId)?.name || data?.feed.find((f) => f.userId === personId)?.name) : null;
 
   return (
@@ -109,65 +138,80 @@ export default function LiveActivity() {
             <p className="mt-1 text-xs text-gray-400">People appear here as soon as they open any page.</p>
           </div>
         ) : (
-          <div className="space-y-5">
-          {([
-            ['online', 'Active now', 'Using the tool right now', 'bg-green-500'],
-            ['away', 'Away', 'Tool is open in a background tab', 'bg-amber-400'],
-          ] as const).map(([state, title, hint, dot]) => {
-            const group = online.filter((u) => u.state === state);
-            if (group.length === 0) return null;
-            return (
-          <div key={state}>
-            <div className="mb-2 flex items-center gap-2">
-              <span className={cn('h-2 w-2 rounded-full', dot)} />
-              <h3 className="text-[13px] font-semibold text-gray-800">{title}</h3>
-              <span className="text-[12px] font-medium text-gray-400">{group.length}</span>
-              <span className="text-[12px] text-gray-400">· {hint}</span>
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <div className="flex flex-wrap items-center gap-3 border-b border-gray-100 px-4 py-2.5">
+              <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5">
+                <Search size={13} className="shrink-0 text-gray-400" />
+                <input
+                  id="live-activity-search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search people, pages or tickets"
+                  className="w-full bg-transparent text-[13px] text-gray-800 outline-none placeholder:text-gray-400"
+                />
+              </div>
+              <span className="text-[12px] text-gray-400">{rows.length} of {online.length} shown · click a row to see their activity</span>
             </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {group.map((u) => (
-              <button
-                key={u.userId}
-                type="button"
-                onClick={() => setPersonId(personId === u.userId ? null : u.userId)}
-                className={cn(
-                  'flex flex-col gap-2.5 rounded-xl border bg-white p-3.5 text-left transition-colors',
-                  personId === u.userId ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-gray-200 hover:border-gray-300',
-                )}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="relative">
-                    <Avatar name={u.name} url={u.avatarUrl} />
-                    <span className={cn('absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-white', u.state === 'online' ? 'bg-green-500' : 'bg-amber-400')} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-semibold text-gray-900">{u.name}</p>
-                    <p className="text-[11.5px] text-gray-500">
-                      {u.state === 'online' ? 'Active' : 'Away (tab in background)'} · on this page {durationSince(u.since, nowMs)}
-                    </p>
-                  </div>
-                </div>
-                <div className="rounded-lg bg-gray-50 px-3 py-2 text-[12.5px]">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-gray-400">Where</p>
-                  {u.issueKey ? (
-                    <Link href={`/issues/${u.issueKey}`} onClick={(e) => e.stopPropagation()} className="mt-0.5 block truncate text-gray-800 hover:text-indigo-700">
-                      <span className="font-semibold text-indigo-700">{u.issueKey}</span>
-                      {u.issueSummary && <span className="text-gray-600"> — {u.issueSummary}</span>}
-                    </Link>
-                  ) : (
-                    <p className="mt-0.5 truncate font-medium text-gray-800">{u.section}</p>
+            <div className="max-h-[440px] overflow-auto">
+              <table className="w-full text-[13px]">
+                <thead className="sticky top-0 z-[1] bg-gray-50 text-left text-[11px] uppercase tracking-[0.06em] text-gray-400">
+                  <tr>
+                    {([['name', 'Person'], ['state', 'Status'], ['where', 'Where'], ['since', 'On page for'], ['action', 'Last action']] as const).map(([key, label]) => (
+                      <th key={key} className="px-4 py-2 font-semibold">
+                        <button onClick={() => toggleSort(key)} className="inline-flex items-center gap-1 hover:text-gray-600">
+                          {label}
+                          {sortKey === key && <span aria-hidden="true">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                        </button>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {rows.map((u) => (
+                    <tr
+                      key={u.userId}
+                      onClick={() => setPersonId(personId === u.userId ? null : u.userId)}
+                      className={cn('cursor-pointer transition-colors', personId === u.userId ? 'bg-indigo-50/70' : 'hover:bg-gray-50')}
+                    >
+                      <td className="whitespace-nowrap px-4 py-2">
+                        <span className="flex items-center gap-2.5">
+                          <span className="relative">
+                            <Avatar name={u.name} url={u.avatarUrl} />
+                            <span className={cn('absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white', u.state === 'online' ? 'bg-green-500' : 'bg-amber-400')} />
+                          </span>
+                          <span className="font-medium text-gray-900">{u.name}</span>
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2">
+                        <span title={u.state === 'online' ? 'Tool is on screen' : 'Tool is open in a background tab'}
+                          className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-semibold ring-1',
+                            u.state === 'online' ? 'bg-green-50 text-green-700 ring-green-100' : 'bg-amber-50 text-amber-700 ring-amber-100')}>
+                          <span className={cn('h-1.5 w-1.5 rounded-full', u.state === 'online' ? 'bg-green-500' : 'bg-amber-400')} />
+                          {u.state === 'online' ? 'Active' : 'Away'}
+                        </span>
+                      </td>
+                      <td className="max-w-[420px] truncate px-4 py-2">
+                        {u.issueKey ? (
+                          <Link href={`/issues/${u.issueKey}`} onClick={(e) => e.stopPropagation()} className="text-gray-700 hover:text-indigo-700">
+                            <span className="font-semibold text-indigo-700">{u.issueKey}</span>
+                            {u.issueSummary && <span> — {u.issueSummary}</span>}
+                          </Link>
+                        ) : <span className="text-gray-700">{u.section}</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2 tabular-nums text-gray-500">{durationSince(u.since, nowMs)}</td>
+                      <td className="whitespace-nowrap px-4 py-2">
+                        {u.lastAction
+                          ? <span className="text-gray-800">{u.lastAction}{u.lastActionAt && <span className="text-gray-400"> · {timeAgo(u.lastActionAt)}</span>}</span>
+                          : <span className="text-gray-400">Only viewing</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {rows.length === 0 && (
+                    <tr><td colSpan={5} className="px-4 py-6 text-center text-gray-400">No one matches “{search}”.</td></tr>
                   )}
-                  <p className="mt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-gray-400">Last action</p>
-                  <p className="mt-0.5 truncate text-gray-700">
-                    {u.lastAction ? <>{u.lastAction}{u.lastActionAt && <span className="text-gray-400"> · {timeAgo(u.lastActionAt)}</span>}</> : <span className="text-gray-400">Only viewing so far</span>}
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
-          </div>
-            );
-          })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>
