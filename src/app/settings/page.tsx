@@ -2502,7 +2502,10 @@ function SettingsContent() {
                               const key = `${u.id}_action`;
                               if (openUserMenu === key) { setOpenUserMenu(null); setRoleMenuPos(null); return; }
                               const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                              setRoleMenuPos({ top: rect.bottom + 4, left: rect.right - 176 });
+                              // 272px wide; opens upward when there isn't room below.
+                              const MENU_W = 272, MENU_H = 470;
+                              const top = rect.bottom + 4 + MENU_H > window.innerHeight ? Math.max(8, rect.top - 4 - MENU_H) : rect.bottom + 4;
+                              setRoleMenuPos({ top, left: Math.max(8, rect.right - MENU_W) });
                               setOpenUserMenu(key);
                             }}
                             className="w-7 h-7 rounded flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
@@ -2511,15 +2514,28 @@ function SettingsContent() {
                           {openUserMenu === `${u.id}_action` && roleMenuPos && (
                             <>
                               <div className="fixed inset-0 z-40" onClick={() => { setOpenUserMenu(null); setRoleMenuPos(null); }} />
-                              <div className="fixed w-48 bg-white rounded-lg shadow-xl border border-gray-200 py-1 z-50"
+                              <div className="fixed w-[272px] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl z-50"
                                 style={{ top: roleMenuPos.top, left: roleMenuPos.left }}>
-                                <button onClick={() => { setSelectedUser(u); setOpenUserMenu(null); setRoleMenuPos(null); }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors">
-                                  <User size={13} className="text-gray-400" /> View profile
-                                </button>
-                                <button
-                                  disabled={resendingUserId === u.id}
-                                  onClick={async () => {
+                                {/* who this menu is for */}
+                                <div className="flex items-center gap-2.5 border-b border-gray-100 bg-gray-50/70 px-3.5 py-2.5">
+                                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[11px] font-semibold text-indigo-700">
+                                    {getInitials(`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email)}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="truncate text-[13px] font-semibold text-gray-900">{`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email}</p>
+                                    <p className="truncate text-[11.5px] text-gray-500">{u.email}</p>
+                                  </div>
+                                </div>
+
+                                <div className="py-1.5">
+                                  <p className="px-3.5 pb-1 pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-gray-400">Account</p>
+                                  <button onClick={() => { setSelectedUser(u); setOpenUserMenu(null); setRoleMenuPos(null); }}
+                                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
+                                    <User size={14} className="shrink-0 text-gray-400" /> View profile
+                                  </button>
+                                  <button
+                                    disabled={resendingUserId === u.id}
+                                    onClick={async () => {
                                     setOpenUserMenu(null); setRoleMenuPos(null);
                                     setResendingUserId(u.id);
                                     try {
@@ -2547,47 +2563,60 @@ function SettingsContent() {
                                       setTimeout(() => setResendToast(null), 4000);
                                     }
                                   }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-blue-600 hover:bg-blue-50 transition-colors disabled:opacity-50">
-                                  <RefreshCw size={13} className={resendingUserId === u.id ? 'animate-spin' : ''} />
-                                  {resendingUserId === u.id ? 'Sending…' : 'Resend invite'}
-                                </button>
-                                <div className="my-1 h-px bg-gray-100" />
-                                <button onClick={() => { handleToggleRemoteAccess(u.id, (u as any).canAccessAnywhere === true); setOpenUserMenu(null); setRoleMenuPos(null); }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 transition-colors text-gray-700">
-                                  <Globe size={13} className={(u as any).canAccessAnywhere === true ? 'text-blue-600' : ''} />
-                                  {(u as any).canAccessAnywhere === true ? 'Restrict to office network' : 'Allow access from anywhere'}
-                                </button>
-                                <div className="my-1 h-px bg-gray-100" />
-                                {/* Reports / Test Repository / MBR -- previously either fully
-                                    open (Reports) or hidden-if-ungranted (Test Repository/MBR)
-                                    with no admin UI to grant/revoke individually; now a locked
-                                    section per user, toggled here (see access_requests /
-                                    can_view_reports/can_view_test_repo/can_view_mbr). */}
-                                <p className="px-3 pt-1.5 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-gray-400">Section access</p>
-                                {(['reports', 'testRepo', 'mbr'] as const).map((section) => {
-                                  const sa = (u as any).sectionAccess || {};
-                                  const has = !!sa[section];
-                                  return (
-                                    <button
-                                      key={section}
-                                      onClick={() => handleToggleSectionAccess(u.id, section, has)}
-                                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-sm hover:bg-gray-50 transition-colors text-gray-700"
-                                    >
-                                      <span>{SECTION_ACCESS_LABELS[section]}</span>
-                                      {has ? <Check size={13} className="text-green-600" /> : <span className="text-[10.5px] text-gray-300">Locked</span>}
-                                    </button>
-                                  );
-                                })}
-                                <div className="my-1 h-px bg-gray-100" />
-                                <button onClick={() => { handleToggleActive(u.id, u.isActive !== false); setOpenUserMenu(null); setRoleMenuPos(null); }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 transition-colors text-red-600">
-                                  {u.isActive !== false ? <UserX size={13} /> : <UserCheck size={13} className="text-green-600" />}
-                                  {u.isActive !== false ? 'Deactivate user' : 'Activate user'}
-                                </button>
-                                <button onClick={() => { setDeleteConfirmUser(u); setOpenUserMenu(null); setRoleMenuPos(null); }}
-                                  className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-red-50 transition-colors text-red-700 font-medium">
-                                  <Trash2 size={13} /> Delete user
-                                </button>
+                                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-[13px] text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50">
+                                    <RefreshCw size={14} className={`shrink-0 text-gray-400 ${resendingUserId === u.id ? 'animate-spin' : ''}`} />
+                                    {resendingUserId === u.id ? 'Sending…' : 'Resend invite email'}
+                                  </button>
+                                </div>
+
+                                <div className="border-t border-gray-100 py-1.5">
+                                  <p className="px-3.5 pb-1 pt-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-gray-400">Access</p>
+                                  <button onClick={() => { handleToggleRemoteAccess(u.id, (u as any).canAccessAnywhere === true); setOpenUserMenu(null); setRoleMenuPos(null); }}
+                                    role="switch" aria-checked={(u as any).canAccessAnywhere === true}
+                                    className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-[13px] text-gray-700 transition-colors hover:bg-gray-50">
+                                    <span className="flex min-w-0 items-center gap-2.5">
+                                      <Globe size={14} className="shrink-0 text-gray-400" />
+                                      <span className="min-w-0">
+                                        <span className="block">Access from anywhere</span>
+                                        <span className="block text-[11px] text-gray-400">{(u as any).canAccessAnywhere === true ? 'Can sign in outside the office' : 'Office network only'}</span>
+                                      </span>
+                                    </span>
+                                    <span aria-hidden="true" className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors ${(u as any).canAccessAnywhere === true ? 'bg-green-500' : 'bg-gray-200'}`}><span className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${(u as any).canAccessAnywhere === true ? 'translate-x-[15px]' : 'translate-x-[2px]'}`} /></span>
+                                  </button>
+                                  {/* Reports / Test Repository / MBR: a per-user lock, toggled here
+                                      (see access_requests / can_view_reports / can_view_test_repo /
+                                      can_view_mbr). */}
+                                  {(['reports', 'testRepo', 'mbr'] as const).map((section) => {
+                                    const sa = (u as any).sectionAccess || {};
+                                    const has = !!sa[section];
+                                    return (
+                                      <button
+                                        key={section}
+                                        role="switch" aria-checked={has}
+                                        onClick={() => handleToggleSectionAccess(u.id, section, has)}
+                                        className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-[13px] text-gray-700 transition-colors hover:bg-gray-50"
+                                      >
+                                        <span className="flex items-center gap-2.5">
+                                          <Shield size={14} className="shrink-0 text-gray-400" />
+                                          {SECTION_ACCESS_LABELS[section]}
+                                        </span>
+                                        <span aria-hidden="true" className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors ${has ? 'bg-green-500' : 'bg-gray-200'}`}><span className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${has ? 'translate-x-[15px]' : 'translate-x-[2px]'}`} /></span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className="border-t border-gray-100 py-1.5">
+                                  <button onClick={() => { handleToggleActive(u.id, u.isActive !== false); setOpenUserMenu(null); setRoleMenuPos(null); }}
+                                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-[13px] transition-colors ${u.isActive !== false ? 'text-amber-700 hover:bg-amber-50' : 'text-green-700 hover:bg-green-50'}`}>
+                                    {u.isActive !== false ? <UserX size={14} className="shrink-0" /> : <UserCheck size={14} className="shrink-0" />}
+                                    {u.isActive !== false ? 'Deactivate user' : 'Activate user'}
+                                  </button>
+                                  <button onClick={() => { setDeleteConfirmUser(u); setOpenUserMenu(null); setRoleMenuPos(null); }}
+                                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-[13px] font-medium text-red-600 transition-colors hover:bg-red-50">
+                                    <Trash2 size={14} className="shrink-0" /> Delete user
+                                  </button>
+                                </div>
                               </div>
                             </>
                           )}
