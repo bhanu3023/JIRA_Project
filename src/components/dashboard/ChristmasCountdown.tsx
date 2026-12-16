@@ -22,6 +22,52 @@ function timeLeft(now: Date) {
   return { days: Math.floor(s / 86400), hrs: Math.floor((s % 86400) / 3600), min: Math.floor((s % 3600) / 60), sec: s % 60 };
 }
 
+// Gifts, sweets and stars pop up out of the box and tumble down the screen.
+// Drawn in a fixed layer on <body> so the card's rounded clipping doesn't cut
+// them off; each piece removes itself when its fall finishes.
+const GIFT_PIECES = ['🎁', '🎁', '🎁', '🍬', '🍭', '⭐', '🎄', '🧸', '🍪', '❄️', '🔔', '🎀'];
+
+function burstGifts(from: HTMLElement) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const r = from.getBoundingClientRect();
+  const x0 = r.left + r.width / 2;
+  const y0 = r.top + r.height * 0.35;
+  const layer = document.createElement('div');
+  layer.setAttribute('aria-hidden', 'true');
+  layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10000;overflow:hidden';
+  document.body.appendChild(layer);
+
+  const count = 26;
+  let left = count;
+  for (let i = 0; i < count; i++) {
+    const el = document.createElement('span');
+    el.textContent = GIFT_PIECES[i % GIFT_PIECES.length];
+    const size = 18 + Math.random() * 16;
+    el.style.cssText = `position:absolute;left:${x0}px;top:${y0}px;font-size:${size}px;line-height:1;will-change:transform,opacity`;
+    layer.appendChild(el);
+
+    const angle = (-90 + (Math.random() - 0.5) * 140) * (Math.PI / 180);
+    const power = 140 + Math.random() * 160;
+    const dx = Math.cos(angle) * power;
+    const peak = Math.sin(angle) * power; // negative = up
+    const fall = window.innerHeight - y0 + 60;
+    const spin = (Math.random() - 0.5) * 720;
+    const duration = 1500 + Math.random() * 900;
+
+    el.animate(
+      [
+        { transform: 'translate(-50%,-50%) scale(0.3) rotate(0deg)', opacity: 0 },
+        { transform: `translate(calc(-50% + ${dx * 0.55}px), calc(-50% + ${peak}px)) scale(1) rotate(${spin * 0.3}deg)`, opacity: 1, offset: 0.28 },
+        { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${fall}px)) scale(0.95) rotate(${spin}deg)`, opacity: 0.9 },
+      ],
+      { duration, easing: 'cubic-bezier(.25,.6,.45,1)', delay: i * 18, fill: 'forwards' },
+    ).onfinish = () => {
+      el.remove();
+      if (--left === 0) layer.remove();
+    };
+  }
+}
+
 export default function ChristmasCountdown({ firstName, resolved, open }: { firstName?: string; resolved: number; open: number }) {
   const festive = useFestive();
   const [now, setNow] = useState<Date | null>(null);
@@ -104,7 +150,10 @@ export default function ChristmasCountdown({ firstName, resolved, open }: { firs
         {/* gift */}
         <button
           type="button"
-          onClick={() => setOpened((o) => !o)}
+          onClick={(e) => {
+            if (!opened) burstGifts(e.currentTarget);
+            setOpened((o) => !o);
+          }}
           aria-expanded={opened}
           aria-label={opened ? 'Close the gift' : 'Open your gift'}
           className="group relative flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl bg-white/5 ring-1 ring-white/10 transition-colors hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
