@@ -7,6 +7,8 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { cn } from '@/lib/utils';
+import { useFestive } from '@/lib/festive';
+import { GARLAND_HEIGHT } from '@/components/layout/ChristmasGarland';
 import { useRouter } from 'next/navigation';
 import SpaceIcon from '@/components/ui/SpaceIcon';
 import {
@@ -551,6 +553,10 @@ function SoftwareSidebar({
 const PRIVILEGED_ROLES = ['admin'];
 
 export default function Sidebar() {
+  // While the holiday garland strip is shown across the top, the sidebar
+  // starts just below it instead of covering its left end.
+  const festive = useFestive();
+  const garlandOffset = festive ? { top: GARLAND_HEIGHT, height: `calc(100% - ${GARLAND_HEIGHT}px)` } : undefined;
   const { sidebarOpen, toggleSidebar, mobileSidebarOpen, closeMobileSidebar, spaces, loadSpaces, user, currentIssue } = useStore(
     useShallow((s) => ({
       sidebarOpen: s.sidebarOpen,
@@ -659,7 +665,7 @@ export default function Sidebar() {
     return (
       <>
       {mobileBackdrop}
-      <aside className={`fixed left-0 top-0 z-40 flex h-full w-[60px] flex-col items-center gap-1 border-r border-black/20 brand-bar py-3 transition-transform duration-200 ${mobileTranslateClass}`}>
+      <aside style={garlandOffset} className={`fixed left-0 top-0 z-40 flex h-full w-[60px] flex-col items-center gap-1 border-r border-black/20 brand-bar py-3 transition-transform duration-200 ${mobileTranslateClass}`}>
         <Link href="/dashboard" className="mb-1">
           <div className="flex h-9 w-9 items-center justify-center rounded-md bg-white/15 ring-1 ring-white/20">
             <img src="/neutara-logo.png" alt="Neutara" className="h-7 w-7 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
@@ -704,7 +710,7 @@ export default function Sidebar() {
   return (
     <>
     {mobileBackdrop}
-    <aside className={`fixed left-0 top-0 z-40 flex h-full w-72 select-none flex-col border-r border-[#DFE1E6] bg-[#F7F8F9] shadow-sm transition-transform duration-200 dark:border-slate-700 dark:bg-slate-900 ${mobileTranslateClass}`}>
+    <aside style={garlandOffset} className={`fixed left-0 top-0 z-40 flex h-full w-72 select-none flex-col border-r border-[#DFE1E6] bg-[#F7F8F9] shadow-sm transition-transform duration-200 dark:border-slate-700 dark:bg-slate-900 ${mobileTranslateClass}`}>
       <div className="flex h-14 flex-shrink-0 items-center brand-bar px-4">
         <Link href="/dashboard" className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-white/15">
