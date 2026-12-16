@@ -157,6 +157,41 @@ interface Site {
 
 const PRIVILEGED_ROLES = ['admin'];
 
+// User Management "Status" is about real usage, not just whether the account
+// is switched on:
+//   deactivated -- an admin turned the account off (Deactivate user)
+//   invited     -- invited, has never signed in
+//   never       -- account exists but has never signed in
+//   active      -- used the app within the last 3 days
+//   inactive    -- last used more than 3 days ago
+// "Last used" is lastSeenAt, stamped on every real app request (throttled to
+// once per 5 minutes; Claude-connector reads don't count). This is display
+// only -- it never locks anyone out.
+const INACTIVE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+type UserActivityStatus = 'active' | 'inactive' | 'invited' | 'never' | 'deactivated';
+function userActivityStatus(u: any, now = Date.now()): UserActivityStatus {
+  if (u.isActive === false) return 'deactivated';
+  const seen = u.lastSeenAt ? new Date(u.lastSeenAt).getTime() : NaN;
+  if (!Number.isFinite(seen)) return u.status === 'invited' ? 'invited' : 'never';
+  return now - seen <= INACTIVE_AFTER_MS ? 'active' : 'inactive';
+}
+const USER_STATUS_META: Record<UserActivityStatus, { label: string; text: string; dot: string; hint: string }> = {
+  active:      { label: 'Active',          text: 'text-green-600',  dot: 'bg-green-500',  hint: 'Used the app in the last 3 days' },
+  inactive:    { label: 'Inactive',        text: 'text-gray-500',   dot: 'bg-gray-400',   hint: 'Not used the app for more than 3 days' },
+  invited:     { label: 'Invited',         text: 'text-yellow-600', dot: 'bg-yellow-400', hint: 'Invited, has not signed in yet' },
+  never:       { label: 'Never signed in', text: 'text-orange-600', dot: 'bg-orange-400', hint: 'Account exists but has never signed in' },
+  deactivated: { label: 'Deactivated',     text: 'text-red-600',    dot: 'bg-red-500',    hint: 'Turned off by an admin' },
+};
+function UserStatusBadge({ u }: { u: any }) {
+  const m = USER_STATUS_META[userActivityStatus(u)];
+  return (
+    <span title={m.hint} className={`inline-flex items-center gap-1.5 text-sm font-medium ${m.text}`}>
+      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${m.dot}`} />
+      {m.label}
+    </span>
+  );
+}
+
 function SettingsContent() {
   const user = useStore((s) => s.user);
   const searchParams = useSearchParams();
@@ -2080,8 +2115,7 @@ function SettingsContent() {
       const name = `${u.firstName} ${u.lastName} ${u.email}`.toLowerCase();
       const matchSearch = !userSearch || name.includes(userSearch.toLowerCase());
       const matchRole = !userRoleFilter || u.role === userRoleFilter;
-      const st = (u as any).status || (u.isActive !== false ? 'active' : 'inactive');
-      const matchStatus = !userStatusFilter || st === userStatusFilter;
+      const matchStatus = !userStatusFilter || userActivityStatus(u) === userStatusFilter;
       return matchSearch && matchRole && matchStatus;
     });
 
@@ -2123,7 +2157,7 @@ function SettingsContent() {
       setInviting(false);
     };
 
-    const activeCount = users.filter(u => u.isActive !== false).length;
+    const activeCount = users.filter(u => userActivityStatus(u) === 'active').length;
 
     return (
       <div className="max-w-[1600px] mx-auto px-6 py-6">
@@ -2290,13 +2324,13 @@ function SettingsContent() {
                 <button onClick={() => setOpenUserMenu(openUserMenu === '__status__' ? null : '__status__')}
                   className={`flex items-center gap-2 px-3 py-1.5 text-sm border rounded-md bg-white transition-colors ${userStatusFilter ? 'border-blue-400 text-blue-700 bg-blue-50' : 'border-gray-200 text-gray-600 hover:border-gray-300'}`}>
                   <Filter size={13} className={userStatusFilter ? 'text-blue-500' : 'text-gray-400'} />
-                  {userStatusFilter === 'active' ? 'Active' : userStatusFilter === 'inactive' ? 'Inactive' : userStatusFilter === 'invited' ? 'Invited' : 'Status'}
+                  {userStatusFilter ? USER_STATUS_META[userStatusFilter as UserActivityStatus]?.label ?? 'Status' : 'Status'}
                   <ChevronDown size={13} className="text-gray-400" />
                 </button>
                 {openUserMenu === '__status__' && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setOpenUserMenu(null)} />
-                    <div className="absolute left-0 top-full mt-1 w-36 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
+                    <div className="absolute left-0 top-full mt-1 w-44 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
                       {/* "Invited" is a genuine third status (its own yellow
                           badge in the table below, distinct from green
                           Active / gray Inactive) -- without its own filter
@@ -2305,7 +2339,7 @@ function SettingsContent() {
                           'invited' matches neither), only ever visible
                           under "All status". Confirmed for real: 14 of 162
                           users were invisible under either filter. */}
-                      {[{ val: '', label: 'All status' }, { val: 'active', label: 'Active' }, { val: 'inactive', label: 'Inactive' }, { val: 'invited', label: 'Invited' }].map(item => (
+                      {[{ val: '', label: 'All status' }, ...(Object.keys(USER_STATUS_META) as UserActivityStatus[]).map(k => ({ val: k, label: USER_STATUS_META[k].label }))].map(item => (
                         <button key={item.val} onClick={() => { setUserStatusFilter(item.val); setOpenUserMenu(null); }}
                           className={`w-full flex items-center justify-between px-3 py-2 text-sm hover:bg-gray-50 transition-colors ${userStatusFilter === item.val ? 'text-blue-600 font-medium' : 'text-gray-700'}`}>
                           {item.label}
@@ -2453,27 +2487,7 @@ function SettingsContent() {
                         })()}
                       </td>
                       <td className="px-4 py-2.5 w-[100px] whitespace-nowrap">
-                        {(() => {
-                          const st = (u as any).status || (u.isActive !== false ? 'active' : 'inactive');
-                          if (st === 'invited') return (
-                            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-yellow-600">
-                              <span className="w-2 h-2 rounded-full flex-shrink-0 bg-yellow-400" />
-                              Invited
-                            </span>
-                          );
-                          if (st === 'active') return (
-                            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-green-600">
-                              <span className="w-2 h-2 rounded-full flex-shrink-0 bg-green-500" />
-                              Active
-                            </span>
-                          );
-                          return (
-                            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-400">
-                              <span className="w-2 h-2 rounded-full flex-shrink-0 bg-gray-400" />
-                              Inactive
-                            </span>
-                          );
-                        })()}
+                        <UserStatusBadge u={u} />
                       </td>
                       <td className="px-4 py-2.5 w-[110px] whitespace-nowrap text-sm text-gray-500">
                         {(u as any).lastSeenAt
@@ -2783,10 +2797,7 @@ function SettingsContent() {
                   {/* Status */}
                   <div className="flex items-center justify-between py-3 border-b border-gray-50">
                     <span className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Status</span>
-                    <span className={`flex items-center gap-1.5 text-sm font-medium ${u.isActive !== false ? 'text-green-600' : 'text-gray-400'}`}>
-                      <span className={`w-2 h-2 rounded-full ${u.isActive !== false ? 'bg-green-500' : 'bg-gray-400'}`} />
-                      {u.isActive !== false ? 'Active' : 'Inactive'}
-                    </span>
+                    <UserStatusBadge u={u} />
                   </div>
 
                   {/* Role */}
