@@ -11,6 +11,7 @@ import DotLoader from '@/components/ui/DotLoader';
 import NavigationLoader from '@/components/ui/NavigationLoader';
 import ChunkErrorReloader from '@/components/layout/ChunkErrorReloader';
 import ChristmasGarland from '@/components/layout/ChristmasGarland';
+import PresenceTracker from '@/components/layout/PresenceTracker';
 
 export default function RootLayoutClient({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, initializing, loadUser, sidebarOpen, loadDisabledPriorities } = useStore(
@@ -115,6 +116,7 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
           className={`flex flex-1 flex-col overflow-hidden max-sm:ml-0 ${isAuthenticated && sidebarOpen ? 'ml-72' : isAuthenticated ? 'ml-[60px]' : ''}`}
         >
           {isAuthenticated && <Header />}
+          {isAuthenticated && <PresenceTracker />}
           <div className="relative flex-1 overflow-hidden">
             <NavigationLoader />
             <main className="h-full overflow-auto bg-[#FAFBFC] dark:bg-slate-900">{children}</main>

@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
+import LiveActivity from '@/components/settings/LiveActivity';
 import { getInitials, timeAgo, cn } from '@/lib/utils';
 import { ROLE_LABELS as ALL_ROLE_LABELS, ROLE_COLORS as ALL_ROLE_COLORS, SELECTABLE_ROLES, can, type Permissions } from '@/lib/permissions';
 import {
@@ -238,7 +239,7 @@ function SettingsContent() {
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState('');
-  const [activeUserTab, setActiveUserTab] = useState<'users' | 'groups' | 'access'>('users');
+  const [activeUserTab, setActiveUserTab] = useState<'users' | 'groups' | 'access' | 'live'>('users');
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inviteForm, setInviteForm] = useState({ email: '', firstName: '', lastName: '', role: 'developer', password: 'changeme123' });
   const [inviting, setInviting] = useState(false);
@@ -2273,6 +2274,7 @@ function SettingsContent() {
               { id: 'users', label: 'Users' },
               { id: 'groups', label: 'Groups' },
               { id: 'access', label: 'Access requests' },
+              ...(user?.role === 'admin' ? [{ id: 'live', label: 'Live activity' }] : []),
             ].map(tab => (
               <button key={tab.id} onClick={() => setActiveUserTab(tab.id as any)}
                 className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
@@ -2646,6 +2648,8 @@ function SettingsContent() {
             <p className="text-xs text-gray-400 mt-1">Groups help manage permissions at scale</p>
           </div>
         )}
+
+        {activeUserTab === 'live' && user?.role === 'admin' && <LiveActivity />}
 
         {activeUserTab === 'access' && (
           accessRequestsLoading ? (

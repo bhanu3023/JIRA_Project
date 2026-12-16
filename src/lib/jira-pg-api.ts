@@ -12,6 +12,7 @@ import { handleJiraDevMock } from '@/lib/jira-dev-mock';
 import { getNextAgent, getDefaultDepartment, getRrConfig, saveRrConfig } from '@/lib/rr-service';
 import { fireConnectorEvent, listConnectors, getConnector, createConnector, updateConnector, deleteConnector, getConnectorLogs } from '@/lib/connector-service';
 import { pgPool as pool } from '@/lib/pg-pool';
+import { recordPresence, clearPresence, recordWriteActivity, getLiveActivity } from '@/lib/user-activity';
 import { isManager, isPrivileged } from '@/lib/permissions';
 import { INTERNAL_JOB_SECRET } from '@/lib/internal-job-secret';
 import { handleKbApi, kbSchemaReady, rerouteKbApprovals } from '@/lib/kb-api';
@@ -7428,6 +7429,15 @@ export async function handleJiraPgApi(
       sanityPreParent = await sanityParentKeyOf(segments[1]);
     }
     const res = await _handleJiraPgApi(req, segments, method);
+    if (method !== 'GET' && res.status < 400) {
+      const actor = _activityUser.get(req);
+      if (actor) {
+        const createdKeyP = segments.length === 1 && segments[0] === 'issues' && method === 'POST'
+          ? res.clone().json().then((b: any) => (b?.cfKey || b?.key ? String(b.cfKey || b.key) : null)).catch(() => null)
+          : Promise.resolve(null);
+        void createdKeyP.then((k) => recordWriteActivity(actor, method, segments, k));
+      }
+    }
     if (isIssueWrite && res.status < 400) {
       try {
         let keys: string[] = [];
@@ -7505,6 +7515,10 @@ function isOfficeIp(ip: string): boolean {
   return false;
 }
 
+// Who made each request, for the Live activity log -- set only for real app
+// usage (not Claude-connector reads), read after the response succeeds.
+const _activityUser = new WeakMap<NextRequest, string>();
+
 async function _handleJiraPgApi(
   req: NextRequest,
   segments: string[],
@@ -7550,6 +7564,7 @@ async function _handleJiraPgApi(
   } else {
     // Only real app usage counts as "last seen", not Claude reading on someone's behalf.
     touchLastSeen(userId);
+    if (userId) _activityUser.set(req, userId);
   }
 
   // Office/VPN-only enforcement was tried here (isOfficeIp below, gated by
@@ -8007,6 +8022,26 @@ async function _handleJiraPgApi(
   // sections (reports / test_repo / mbr) -- see the access_requests table
   // comment above for why. ──────────────────────────────────────────────
   const ACCESS_SECTIONS = new Set(['reports', 'test_repo', 'mbr']);
+
+  // ── Live activity (Settings > User Management > Live activity) ──
+  if (path === 'presence' && method === 'POST') {
+    if (!userId) return json({ error: 'Unauthorized' }, 401);
+    if (hasRealHeaderToken && headerAuth!.slice(7).trim().startsWith('ntm_')) return json({ ok: true });
+    const body = await readJson(req).catch(() => ({}));
+    await recordPresence(userId, body || {}).catch((e: any) => console.error('[Presence]', e?.message || e));
+    return json({ ok: true });
+  }
+  if (path === 'presence' && method === 'DELETE') {
+    if (!userId) return json({ ok: true });
+    await clearPresence(userId).catch(() => {});
+    return json({ ok: true });
+  }
+  if (path === 'live-activity' && method === 'GET') {
+    if (!userId) return json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin) return json({ error: 'Only admins can see live activity' }, 403);
+    const data = await getLiveActivity({ userId: url.searchParams.get('userId'), limit: Number(url.searchParams.get('limit')) || 200 });
+    return json(data);
+  }
 
   if (path === 'access-requests' && method === 'GET') {
     if (!userId) return json({ error: 'Unauthorized' }, 401);
