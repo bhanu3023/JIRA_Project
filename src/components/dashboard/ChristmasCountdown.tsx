@@ -203,7 +203,11 @@ export default function ChristmasCountdown({ firstName, resolved, open }: { firs
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-amber-300/90">until Christmas Day</p>
+            <p className="mt-2 flex items-center justify-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.16em] text-amber-300/90">
+              <span aria-hidden="true" className="text-[15px] leading-none">🎄</span>
+              Merry Christmas
+              <span aria-hidden="true" className="text-[15px] leading-none">🎄</span>
+            </p>
           </div>
         )}
       </div>
