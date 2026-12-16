@@ -68,6 +68,39 @@ function burstGifts(from: HTMLElement) {
   }
 }
 
+// Small decorated tree: layered green tiers, gold tinsel, twinkling coloured
+// lights on staggered timers, a glowing star and two presents underneath.
+const TREE_LIGHTS: [number, number, string][] = [
+  [20, 15, '#ef4444'], [15, 21, '#38bdf8'], [25, 22, '#facc15'],
+  [12, 28, '#f472b6'], [20, 29, '#22d3ee'], [28, 28, '#f97316'],
+  [9, 35, '#facc15'], [16, 36, '#ef4444'], [24, 36, '#a78bfa'], [31, 35, '#38bdf8'],
+];
+
+function LitTree() {
+  return (
+    <svg viewBox="0 0 40 50" width="30" height="38" aria-hidden="true" className="shrink-0 overflow-visible">
+      <rect x="17.5" y="39" width="5" height="6" rx="1" fill="#7c4a1e" />
+      <polygon points="20,6 30,19 10,19" fill="#166534" />
+      <polygon points="20,12 33,27 7,27" fill="#15803d" />
+      <polygon points="20,19 36,35 4,35" fill="#166534" />
+      <polygon points="20,26 39,41 1,41" fill="#15803d" />
+      <path d="M12 18 Q20 22 28 17" stroke="#fde68a" strokeWidth="0.9" fill="none" />
+      <path d="M8 26 Q20 31 32 25" stroke="#fde68a" strokeWidth="0.9" fill="none" />
+      <path d="M5 34 Q20 40 35 33" stroke="#fde68a" strokeWidth="0.9" fill="none" />
+      {TREE_LIGHTS.map(([x, y, c], i) => (
+        <circle key={i} className="xc-anim" cx={x} cy={y} r="1.5" fill={c}
+          style={{ animation: `xc-twinkle 1.4s ease-in-out ${(i * 0.29) % 1.4}s infinite`, filter: `drop-shadow(0 0 1.5px ${c})` }} />
+      ))}
+      <polygon className="xc-anim" points="20,0 21.6,4 26,4 22.5,6.6 23.8,10.8 20,8.3 16.2,10.8 17.5,6.6 14,4 18.4,4"
+        fill="#facc15" style={{ animation: 'xc-twinkle 2.4s ease-in-out infinite', filter: 'drop-shadow(0 0 3px #facc15)' }} />
+      <rect x="4" y="42" width="8" height="7" rx="1" fill="#dc2626" />
+      <rect x="7.3" y="42" width="1.4" height="7" fill="#fde68a" />
+      <rect x="28" y="43.5" width="8" height="5.5" rx="1" fill="#2563eb" />
+      <rect x="31.3" y="43.5" width="1.4" height="5.5" fill="#ffffff" />
+    </svg>
+  );
+}
+
 export default function ChristmasCountdown({ firstName, resolved, open }: { firstName?: string; resolved: number; open: number }) {
   const festive = useFestive();
   const [now, setNow] = useState<Date | null>(null);
@@ -185,7 +218,7 @@ export default function ChristmasCountdown({ firstName, resolved, open }: { firs
         {/* countdown */}
         {isChristmas ? (
           <div className="text-center">
-            <p className="text-[28px]" aria-hidden="true">🎄</p>
+            <div className="mb-1 flex justify-center"><LitTree /></div>
             <p className="text-[13px] font-semibold uppercase tracking-[0.14em] text-amber-300">It’s Christmas Day!</p>
           </div>
         ) : (
@@ -203,10 +236,10 @@ export default function ChristmasCountdown({ firstName, resolved, open }: { firs
                 </div>
               ))}
             </div>
-            <p className="mt-2 flex items-center justify-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.16em] text-amber-300/90">
-              <span aria-hidden="true" className="text-[15px] leading-none">🎄</span>
-              Merry Christmas
-              <span aria-hidden="true" className="text-[15px] leading-none">🎄</span>
+            <p className="mt-2 flex items-end justify-center gap-2 text-[12px] font-semibold uppercase tracking-[0.16em] text-amber-300/90">
+              <LitTree />
+              <span className="pb-1">Merry Christmas</span>
+              <LitTree />
             </p>
           </div>
         )}
