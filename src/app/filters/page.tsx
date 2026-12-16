@@ -7,6 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { timeAgo, cn, getEffectiveIssueStatus, resolveStatusColor } from '@/lib/utils';
+import StatusBadge from '@/components/ui/StatusBadge';
 import Link from 'next/link';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
 import DotLoader from '@/components/ui/DotLoader';
@@ -2971,12 +2972,7 @@ export default function FiltersPage() {
                         ? { ...matchedDeptSt, color: resolveStatusColor(matchedDeptSt) }
                         : getEffectiveIssueStatus(issue, selQueue || undefined);
                       return (
-                        <span
-                          className="inline-block rounded px-2 py-0.5 text-[11px] font-semibold text-white whitespace-nowrap"
-                          style={{ backgroundColor: effectiveStatus.color || '#6B7280' }}
-                        >
-                          {effectiveStatus.name || 'Open'}
-                        </span>
+                        <StatusBadge status={effectiveStatus} />
                       );
                     })()}
                   </td>

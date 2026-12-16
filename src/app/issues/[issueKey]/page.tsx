@@ -8,6 +8,7 @@ import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT, todayLocalDate, workDateToIso, formatWorklogWhen } from '@/lib/time-spent';
 import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, getAvatarColor, buildMentionHtml } from '@/lib/utils';
+import StatusBadge from '@/components/ui/StatusBadge';
 import { trackRecentItem } from '@/lib/recent-items';
 import { PriorityIcon, getPriorityMeta, getSelectablePriorities } from '@/components/ui/PriorityIcon';
 import RichTextEditor from '@/components/ui/RichTextEditor';
@@ -2779,8 +2780,7 @@ export default function IssueDetailPage() {
                                 className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-blue-50 text-left transition-colors">
                                 <span className="font-mono text-[11px] font-bold text-blue-600 flex-shrink-0">{r.cfKey ?? r.key}</span>
                                 <span className="text-[12.5px] text-gray-700 truncate">{r.summary}</span>
-                                <span className="ml-auto text-[10px] text-white px-1.5 py-0.5 rounded flex-shrink-0"
-                                  style={{ backgroundColor: r.status ? resolveStatusColor(r.status) : '#6B7280' }}>{r.status?.name}</span>
+                                <StatusBadge status={r.status} size="xs" className="ml-auto flex-shrink-0" />
                               </button>
                             ))}
                           </div>
@@ -2838,10 +2838,7 @@ export default function IssueDetailPage() {
                               <span className="text-sm text-gray-700 flex-1 truncate">{li.summary}</span>
                               {/* Status badge */}
                               {li.status && (
-                                <span className="text-[10px] font-bold px-2.5 py-1 rounded text-white flex-shrink-0 shadow-sm"
-                                  style={{ backgroundColor: resolveStatusColor(li.status) }}>
-                                  {li.status.name?.toUpperCase()}
-                                </span>
+                                <StatusBadge status={li.status} className="flex-shrink-0" />
                               )}
                               {/* Priority icon */}
                               <span className="flex-shrink-0 opacity-60">

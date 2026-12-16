@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Search } from 'lucide-react';
 import { formatDate, getIssueStatus } from '@/lib/utils';
+import StatusBadge from '@/components/ui/StatusBadge';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
 import DotLoader from '@/components/ui/DotLoader';
@@ -120,9 +121,7 @@ function SearchInner() {
                         for that same key) instead. */}
                     <td className="px-4 py-2.5 text-xs text-gray-500">{issue.spaceName || issue.spaceKey}</td>
                     <td className="px-4 py-2.5">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium text-white" style={{ backgroundColor: st.color }}>
-                        {st.name}
-                      </span>
+                      <StatusBadge status={st} />
                     </td>
                     <td className="px-4 py-2.5"><PriorityIcon priority={issue.priority} size={16} /></td>
                     <td className="px-4 py-2.5 text-xs text-gray-600">{assigneeName}</td>

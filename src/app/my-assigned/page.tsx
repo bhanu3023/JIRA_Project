@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import type { Issue } from '@/types';
 import Link from 'next/link';
 import { typeIcons, formatDate, getInitials, cn } from '@/lib/utils';
+import StatusBadge from '@/components/ui/StatusBadge';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
 import DotLoader from '@/components/ui/DotLoader';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
@@ -90,12 +91,7 @@ function IssueTable({ issues }: { issues: Issue[] }) {
                   </span>
                 </td>
                 <td className="px-4 py-3 align-middle">
-                  <span
-                    className="inline-block rounded-sm px-2.5 py-1 text-[11px] font-semibold tracking-wide text-white shadow-sm"
-                    style={{ backgroundColor: issue.status?.color || '#57534e' }}
-                  >
-                    {issue.status?.name || '—'}
-                  </span>
+                  <StatusBadge status={issue.status} fallback="—" />
                 </td>
                 <td className="px-4 py-3 text-center align-middle text-gray-500">
                   <PriorityIcon priority={issue.priority} size={16} />

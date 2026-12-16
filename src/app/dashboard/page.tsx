@@ -47,6 +47,7 @@ function useCountUp(target: number, duration = 1200) {
 }
 import Link from 'next/link';
 import { typeIcons, timeAgo, cn, resolveStatusColor } from '@/lib/utils';
+import StatusBadge from '@/components/ui/StatusBadge';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
 import DotLoader from '@/components/ui/DotLoader';
 import IssueTypeIcon from '@/components/ui/IssueTypeIcon';
@@ -529,10 +530,7 @@ export default function DashboardPage() {
                           </>
                         )}
                         <td className="px-2 py-2.5">
-                          <span className="text-[11px] font-medium text-white px-2 py-0.5 rounded whitespace-nowrap"
-                            style={{ backgroundColor: issue.status ? resolveStatusColor(issue.status) : '#6B7280' }}>
-                            {issue.status?.name || 'Open'}
-                          </span>
+                          <StatusBadge status={issue.status} />
                         </td>
                         <td className="px-2 py-2.5">
                           <PriorityIcon priority={issue.priority} size={14} />
