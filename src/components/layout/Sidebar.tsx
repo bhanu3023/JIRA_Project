@@ -737,7 +737,7 @@ export default function Sidebar() {
             />
             <GlobalNavItem href="/filters" icon={<List size={15} />} label="Filters" active={pathname === '/filters'} />
             <GlobalNavItem href="/my-dashboard" icon={<LayoutDashboard size={15} />} label="Dashboard" active={pathname === '/my-dashboard'} />
-            <div className="flex items-center gap-1">
+            <div className="group/nav flex items-center gap-1">
               <div className="min-w-0 flex-1"><GlobalNavItem href="/reports" icon={<TrendingUp size={15} />} label="Reports" active={pathname.startsWith('/reports')} locked={!canSeeReports} /></div>
               {user?.role === 'admin' && <SectionAccessManager section="reports" label="Reports" />}
             </div>
@@ -750,11 +750,11 @@ export default function Sidebar() {
                 the reverse-direction view from Settings > User Management's
                 per-user menu: who currently has THIS section, not one
                 user's access to every section. */}
-            <div className="flex items-center gap-1">
+            <div className="group/nav flex items-center gap-1">
               <div className="min-w-0 flex-1"><GlobalNavItem href="/test-repository" icon={<ClipboardList size={15} />} label="Test Repository" active={pathname.startsWith('/test-repository')} locked={!canAccessTestRepo} /></div>
               {user?.role === 'admin' && <SectionAccessManager section="testRepo" label="Test Repository" />}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="group/nav flex items-center gap-1">
               <div className="min-w-0 flex-1"><GlobalNavItem href="/mbr" icon={<BarChart2 size={15} />} label="MBR" active={pathname === '/mbr'} locked={!canSeeMbr} /></div>
               {user?.role === 'admin' && <SectionAccessManager section="mbr" label="MBR" />}
             </div>
@@ -1785,7 +1785,8 @@ function SectionAccessManager({ section, label }: { section: 'reports' | 'testRe
       <button
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); load(); setOpen(true); }}
         title={`Who has access to ${label}`}
-        className="flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700"
+        aria-label={`Who has access to ${label}`}
+        className="flex h-6 w-6 items-center justify-center rounded-md text-gray-400 opacity-0 transition-opacity hover:bg-gray-200/70 hover:text-gray-700 focus-visible:opacity-100 group-hover/nav:opacity-100"
       >
         <MoreHorizontal size={13} />
       </button>
@@ -1896,14 +1897,22 @@ function GlobalNavItem({
     <Link
       href={href}
       className={cn(
-        'flex items-center gap-2.5 rounded-md border-l-2 px-3 py-2 text-[13px] font-medium transition-all',
+        'group/item relative flex items-center gap-3 rounded-lg px-2.5 py-[7px] text-[13px] font-medium transition-colors',
         active
-          ? 'border-l-blue-600 bg-blue-50 font-semibold text-jira-dark shadow-sm'
-          : 'border-transparent text-gray-600 hover:bg-gray-50 hover:text-gray-900',
+          ? 'bg-white text-indigo-700 shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-indigo-100'
+          : 'text-gray-600 hover:bg-white/80 hover:text-gray-900',
       )}
     >
-      <span className={active ? 'text-blue-600' : 'text-gray-400'}>{icon}</span>
-      {label}
+      {active && <span aria-hidden="true" className="absolute -left-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-indigo-600" />}
+      <span
+        className={cn(
+          'flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md transition-colors',
+          active ? 'bg-indigo-50 text-indigo-600' : 'text-gray-400 group-hover/item:text-gray-600',
+        )}
+      >
+        {icon}
+      </span>
+      <span className="truncate">{label}</span>
       {locked && <LockIcon size={11} className="ml-auto flex-shrink-0 text-gray-300" />}
     </Link>
   );
