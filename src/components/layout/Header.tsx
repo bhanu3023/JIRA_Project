@@ -482,7 +482,7 @@ export default function Header() {
                         </button>
                       ))}
                     </div>
-                    {isFestiveSeason() && (
+                    {isFestiveSeason() && user?.role === 'admin' && (
                       <button
                         onClick={() => setFestiveEnabled(!festiveOn)}
                         className="mt-2 flex w-full items-center justify-between rounded-md px-1 py-1.5 text-[12.5px] text-gray-700 hover:bg-gray-50"
