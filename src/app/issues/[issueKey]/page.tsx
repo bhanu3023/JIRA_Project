@@ -740,21 +740,19 @@ export default function IssueDetailPage() {
       // origin-department check and the override list server-side so this
       // component doesn't need to re-derive either on its own.
       const isOriginDept = (currentIssue as any).canResolveHere !== false;
-      // Pre-Sales-Team rules (also enforced server-side): Future Event only
-      // for Demo / Technical Discussions / POC, and Dev's only action on a
-      // Pre-Sales request is routing it back. The ticket's current status
-      // always stays in the list so the dropdown can still show it.
+      // Pre-Sales-Team rule (also enforced server-side): Future Event only
+      // for Demo / Technical Discussions / POC in Pre-Sales-Team. Other
+      // queues holding a Pre-Sales request (e.g. Dev) get their normal
+      // statuses. The ticket's current status always stays in the list so
+      // the dropdown can still show it.
       const deptLower = String(dept || '').trim().toLowerCase();
-      const originLower = String((currentIssue as any).originDepartment || (currentIssue as any).original_dept || '').trim().toLowerCase();
       const issueTypeLower = String(currentIssue.type || '').toLowerCase();
-      const devOnPresales = deptLower === 'dev' && originLower === 'pre-sales-team' && user?.role !== 'admin';
       const deptStatusesMap: Record<string, any> = (currentIssue as any).dept_statuses || {};
       const currentDeptStatusId = Object.entries(deptStatusesMap).find(([k]) => k.toLowerCase() === deptLower)?.[1]?.id;
       const presalesAllowed = (s: any) => {
         const n = String(s?.name || '').trim().toLowerCase();
         if (s?.id && s.id === currentDeptStatusId) return true;
         if (n === 'future event' && !(deptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(issueTypeLower))) return false;
-        if (devOnPresales && n !== 'routed to pre-sales-team') return false;
         return true;
       };
       const applyStatuses = (list: any[]) => {

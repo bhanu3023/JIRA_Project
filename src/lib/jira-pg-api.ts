@@ -14149,19 +14149,15 @@ async function _handleJiraPgApi(
         const qRow = await pool.query(`SELECT current_department, dept_statuses, COALESCE(original_dept, current_department) AS origin_dept FROM issues WHERE key=$1 LIMIT 1`, [key]);
         const dept: string = qRow.rows[0]?.current_department;
         const pickedName = String(body.queueStatusName || '').trim();
-        // Pre-Sales-Team rules, enforced here so no screen can bypass them:
-        // Future Event only for Demo / Technical Discussions / POC, and Dev's
-        // only action on a Pre-Sales request is routing it back.
+        // Pre-Sales-Team rule, enforced here so no screen can bypass it:
+        // Future Event only for Demo / Technical Discussions / POC. (Dev used
+        // to be limited to routing a Pre-Sales request back; it now gets its
+        // normal statuses like any other queue.)
         if (isFutureEventStatus(pickedName)) {
           const effectiveType = String(body.type ?? issue.type ?? '').toLowerCase();
           if (!isPresalesDept(dept) || !FUTURE_EVENT_TYPES.has(effectiveType)) {
             return json({ error: 'Future Event is only available for Demo, Technical Discussions and POC tickets in Pre-Sales-Team.' }, 400);
           }
-        }
-        if (!isAdmin && String(dept || '').trim().toLowerCase() === 'dev' && isPresalesDept(qRow.rows[0]?.origin_dept)
-            && !/^routed\s+to\s+pre-sales-team$/i.test(pickedName)
-            && deptMapGet(qRow.rows[0]?.dept_statuses || {}, dept)?.id !== String(body.queueStatusId)) {
-          return json({ error: 'This is a Pre-Sales-Team request. Dev can only route it back to Pre-Sales-Team.' }, 403);
         }
         // Guard against a stale-department race. The frontend built
         // queueStatusId/Name/Color/Category from the queue-status dropdown of
