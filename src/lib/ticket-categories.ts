@@ -24,7 +24,7 @@ export const TICKET_CATEGORIES = [
   'Migration Status Updates',
   'Issue Closure & Invite Members',
   'Version Release & Retry Management',
-  'Calander Issues',
+  'Calendar Issues',
   'Pause Migration',
   'Tomcat Instance Creation & Configuration',
   'Drive Changes',
