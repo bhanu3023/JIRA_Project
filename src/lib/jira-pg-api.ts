@@ -18,7 +18,7 @@ import { INTERNAL_JOB_SECRET } from '@/lib/internal-job-secret';
 import { handleKbApi, kbSchemaReady, rerouteKbApprovals } from '@/lib/kb-api';
 import { handleTestRepoApi, isQaQueueMember } from '@/lib/test-repo-api';
 import { handleSavedFiltersApi } from '@/lib/saved-filters-api';
-import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict, isSanityCategory } from '@/lib/sanity-sla';
+import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict, isSanityCategory, sanityCategorySql } from '@/lib/sanity-sla';
 import { resolveMcpAccessToken, isMcpAllowedRequest, ensureMcpTables } from '@/lib/mcp/store';
 import sanitizeHtml from 'sanitize-html';
 import { resolveSlaGoal, preserveSpecialGoals } from '@/lib/sla-goal';
@@ -1474,7 +1474,7 @@ async function runMonitorAgentScan(): Promise<{ slaNotified: number; dueDateNoti
        WHERE i.dept_sla_started_at IS NOT NULL
          -- Sanity tickets and their bug subtasks run on their own Sanity clocks
          -- (sanity-sla.ts), not these department policies -- skip them here.
-         AND LOWER(TRIM(COALESCE(i."ticketCategory", ''))) <> 'sanity'
+         AND NOT ${sanityCategorySql('i."ticketCategory"')}
          AND (s.category IS NULL OR s.category != 'done')
        LIMIT 2000`
     );
@@ -2520,7 +2520,7 @@ async function runSanityWarningScan(): Promise<{ notified: number }> {
       `SELECT i.*, s.category AS status_category
        FROM issues i
        LEFT JOIN statuses s ON i."statusId" = s.id
-       WHERE LOWER(TRIM(COALESCE(i."ticketCategory", ''))) = 'sanity'
+       WHERE ${sanityCategorySql('i."ticketCategory"')}
          AND i."resolvedAt" IS NULL
          AND (s.category IS NULL OR s.category != 'done')
          AND (i."parentKey" IS NULL OR i.sanity_bug_type IS NOT NULL)

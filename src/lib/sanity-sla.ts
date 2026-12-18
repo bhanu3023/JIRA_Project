@@ -50,7 +50,8 @@ const settingsTableReady: Promise<void> = (async () => {
   } catch { /* reads fall back to defaults */ }
 })();
 
-export const SANITY_CATEGORY = 'Sanity';
+// "Sanity Testing" (and the older "Sanity") -- see lib/ticket-categories.ts.
+export const SANITY_CATEGORY = 'Sanity Testing';
 export const SANITY_BUG_TYPES = ['blocker', 'non_blocker'] as const;
 export type SanityBugType = typeof SANITY_BUG_TYPES[number];
 export const CLOSE_BLOCKED_MESSAGE = 'Close all Sanity Blocker subtasks first';
@@ -98,9 +99,9 @@ export function normalizeSanityBugType(v: unknown): SanityBugType | null {
   return null;
 }
 
-export function isSanityCategory(cat: unknown): boolean {
-  return String(cat ?? '').trim().toLowerCase() === SANITY_CATEGORY.toLowerCase();
-}
+// Accepts "Sanity Testing" and the older "Sanity".
+import { isSanityCategory, sanityCategorySql } from '@/lib/ticket-categories';
+export { isSanityCategory, sanityCategorySql };
 
 // ── Settings ─────────────────────────────────────────────────────────────
 

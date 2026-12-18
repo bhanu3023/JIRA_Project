@@ -16,6 +16,7 @@ import CommentReactions from '@/components/ui/CommentReactions';
 import PriorityDropdown from '@/components/ui/PriorityDropdown';
 import IssueTypeIcon, { TYPE_META } from '@/components/ui/IssueTypeIcon';
 import { INFRA_ISSUE_TYPES, TICKET_CATEGORIES } from '@/components/issues/CreateIssueModal';
+import { isSanityCategory } from '@/lib/ticket-categories';
 import * as XLSX from 'xlsx';
 
 // RichTextEditor's own paste/insertImage upload placeholders use
@@ -356,7 +357,7 @@ export default function IssueDetailPage() {
   // blocks QA's testing (Blocker pauses the parent's Sanity QA clock).
   const [subtaskBugType, setSubtaskBugType] = useState<'' | 'blocker' | 'non_blocker'>('');
   const parentIsSanity = !!currentIssue && !(currentIssue as any).parentKey
-    && String((currentIssue as any).ticketCategory || '').trim().toLowerCase() === 'sanity';
+    && isSanityCategory((currentIssue as any).ticketCategory);
 
   const handleCreateSubtask = async () => {
     if (!subtaskSummary.trim() || !currentIssue) return;
@@ -3495,7 +3496,7 @@ export default function IssueDetailPage() {
                       // Migration" sitting right next to the correctly-labeled "Any
                       // queue"/"QA" breach badges). Drop just those for sanity tickets;
                       // real sanity SLA events (e.g. "SLA breach waived") are untouched.
-                      const isSanityTicket = String((issue as any).ticketCategory || '').trim().toLowerCase() === 'sanity';
+                      const isSanityTicket = isSanityCategory((issue as any).ticketCategory);
                       const visibleActivity = isSanityTicket
                         ? issue.activity.filter((a: any) => !(a.field === 'sla' && /^SLA (started|resumed|paused|resolved) — /.test(a.newValue || '')))
                         : issue.activity;
@@ -4400,7 +4401,7 @@ export default function IssueDetailPage() {
 
             {/* Sanity Bug Type -- only on a subtask of a Sanity ticket. A
                 Blocker pauses the parent's Sanity QA clock while open. */}
-            {issue.parent && (String((issue as any).ticketCategory || '').trim().toLowerCase() === 'sanity' || (issue as any).sanityBugType) && (
+            {issue.parent && (isSanityCategory((issue as any).ticketCategory) || (issue as any).sanityBugType) && (
               <PropRow label="Sanity Bug Type">
                 <select
                   value={(issue as any).sanityBugType || ''}

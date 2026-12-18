@@ -100,28 +100,10 @@ const NO_DEPARTMENT_SPACE_KEYS = new Set(['IA', 'SB']);
 // and SAT_Board (SB), where it stays optional.
 const OPTIONAL_TICKET_CATEGORY_SPACE_KEYS = new Set(['IA', 'SB']);
 
-// Ticket Category -- what kind of problem the ticket is about. Every board,
-// optional; set on Create Issue and editable on the ticket page.
-export const TICKET_CATEGORIES = [
-  'Conflict & Retry Handling',
-  'Stuck / In-Progress Status',
-  'Data / Content Not Migrating',
-  'Server, Cloud & Job Management',
-  'Permissions & User Mapping',
-  'API Errors & Timeouts',
-  'Delta, Comparison & Validation',
-  'Reports & CSV Export',
-  'Groups & Duplication Testing',
-  'Links & Hyperlinks',
-  'Data Updates & Access Requests',
-  'User Missing or Not Sync',
-  'UI & Reporting',
-  'Customization & Enhancements',
-  // Sanity testing round -- gets its own Sanity SLA clocks (Overall / QA,
-  // plus Dev / QA re-test on its bug subtasks) instead of the queue's normal
-  // SLA policies. See src/lib/sanity-sla.ts.
-  'Sanity',
-];
+// Ticket Category options live in src/lib/ticket-categories.ts (shared with
+// the server's Sanity SLA check); re-exported here for existing imports.
+import { TICKET_CATEGORIES } from '@/lib/ticket-categories';
+export { TICKET_CATEGORIES };
 
 // Only shown/required for the Infra department -- distinguishes what kind of
 // Infra work a ticket actually needs (DB access vs. a server rebuild vs. a
