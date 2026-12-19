@@ -5,6 +5,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
+import { isInternalCall, requireUser, canManageSpaceEmail, canManageAnyEmail } from '@/lib/admin-auth';
 import { pgPool as pool } from '@/lib/pg-pool';
 import {
   startImapPoller,
@@ -21,7 +23,12 @@ import {
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // Lists connected mailbox addresses: logged-in users only.
+  if (!isInternalCall(req)) {
+    const auth = await requireUser(req);
+    if (!auth.ok) return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+  }
   const config = getEmailConfigFromEnv();
   const activePollers = getActivePollers();
   return NextResponse.json({
@@ -35,8 +42,26 @@ export async function GET() {
   });
 }
 
+// Who may call this route: the server itself (the Microsoft/Google OAuth
+// callbacks send the internal secret) or a logged-in user who manages email
+// for the space/queue named in the request. Before, there was no check at
+// all: anyone could start a poller on a connected mailbox (using its stored
+// sign-in) and point its forwarding at their own server, or stop every
+// poller.
+async function checkEmailManager(req: NextRequest, spaceKey: string | null | undefined, department?: string | null): Promise<NextResponse | null> {
+  if (isInternalCall(req)) return null;
+  const auth = await requireUser(req);
+  if (!auth.ok) return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+  if (!(await canManageSpaceEmail(auth.userId, auth.role, spaceKey, department))) {
+    return NextResponse.json({ ok: false, error: 'Only space or queue admins can manage email for this space.' }, { status: 403 });
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
+  const denied = await checkEmailManager(req, body.spaceKey || process.env.EMAIL_SPACE_KEY || 'INFRA', body.department || null);
+  if (denied) return denied;
 
   // "app_only" — no per-mailbox sign-in or password at all. Uses the
   // tenant-wide Graph client-credentials token (see getGraphAppOnlyToken in
@@ -51,6 +76,7 @@ export async function POST(req: NextRequest) {
   let resolvedAccessToken  = body.oauthAccessToken  as string | undefined;
   let resolvedRefreshToken = body.oauthRefreshToken as string | undefined;
   let resolvedProvider     = body.oauthProvider     as string | undefined;
+  let usingStoredToken = false;
   if (!isAppOnly && !resolvedAccessToken && body.email) {
     try {
       const { getValidAccessToken, getOAuthTokens } = await import('@/lib/oauth-service');
@@ -59,8 +85,18 @@ export async function POST(req: NextRequest) {
         resolvedAccessToken  = await getValidAccessToken(String(body.email)) ?? stored.accessToken;
         resolvedRefreshToken = stored.refreshToken;
         resolvedProvider     = stored.provider;
+        usingStoredToken     = true;
       }
     } catch {}
+  }
+  // A stored sign-in token is only ever sent to its own provider's mail
+  // servers, never to a host named in the request.
+  if (usingStoredToken) {
+    const google = resolvedProvider === 'google';
+    body.imapHost = google ? 'imap.gmail.com' : 'outlook.office365.com';
+    body.smtpHost = google ? 'smtp.gmail.com' : 'smtp.office365.com';
+    body.imapPort = '993';
+    body.smtpPort = '587';
   }
 
   const isOAuth = !!(resolvedAccessToken);
@@ -90,7 +126,11 @@ export async function POST(req: NextRequest) {
     address:       body.email         || process.env.EMAIL_USER      || '',
     autoReply:     body.autoReply     ?? true,
     autoReplyText: body.autoReplyText || 'Thank you for contacting us. We have received your request and will get back to you shortly.',
-    webhookUrl:    `${body.appUrl || 'http://localhost:8080'}/api/email/receive`,
+    // Always this server's own webhook. The URL used to come from the
+    // request (body.appUrl), so a caller could have the mail forwarded to
+    // any server. The app listens on 8080 inside the container (see the
+    // "start" script in package.json).
+    webhookUrl:    `http://localhost:${process.env.INTERNAL_PORT || '8080'}/api/email/receive`,
   };
 
   if (!config.imap.user) {
@@ -165,7 +205,7 @@ export async function POST(req: NextRequest) {
     // Forward to our webhook — includes all threading headers
     await fetch(webhookUrl, {
       method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalWebhookHeaders(),
       body:    JSON.stringify({
         from:        email.from,
         to:          email.to,
@@ -269,6 +309,25 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const email = searchParams.get('email');
+  if (!isInternalCall(req)) {
+    const auth = await requireUser(req);
+    if (!auth.ok) return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+    if (email) {
+      // Must manage every space this address is connected to.
+      const rows = await pool.query(`SELECT space_key, department FROM email_configs WHERE LOWER(address) = LOWER($1)`, [email]).catch(() => ({ rows: [] as any[] }));
+      for (const r of rows.rows) {
+        if (!(await canManageSpaceEmail(auth.userId, auth.role, r.space_key, r.department))) {
+          return NextResponse.json({ ok: false, error: 'Only space or queue admins can disconnect this email.' }, { status: 403 });
+        }
+      }
+      if (!rows.rows.length && !(await canManageAnyEmail(auth.userId, auth.role))) {
+        return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (auth.role !== 'admin') {
+      // No address = stop every poller in the app: global admins only.
+      return NextResponse.json({ ok: false, error: 'Only admins can stop all email polling.' }, { status: 403 });
+    }
+  }
   if (email) {
     stopImapPollerForEmail(email);
     // Remove from DB

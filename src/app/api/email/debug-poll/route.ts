@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { getActivePollers } from '@/lib/email-service';
 import { getOAuthTokens, getValidAccessToken } from '@/lib/oauth-service';
 
@@ -187,7 +188,7 @@ export async function GET(req: NextRequest) {
       log(`→ Webhook: "${msg.subject}" from ${msg.from}`);
       const res = await fetch(webhookUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: internalWebhookHeaders(),
         body: JSON.stringify({
           from: msg.from, to: msg.to,
           subject: msg.subject, body: msg.subject,

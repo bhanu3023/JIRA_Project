@@ -2691,8 +2691,15 @@ async function hashPassword(plain: string): Promise<string> {
   const bcrypt = require('bcryptjs');
   return bcrypt.hash(plain, 10);
 }
+// The schema's column default and the old invite fallback. Every account
+// created without a real password got one of these, and the same values
+// are in the repo for anyone to read, so they never log anyone in: those
+// users sign in with Microsoft (which the invite email tells them to do).
+const DEFAULT_PASSWORDS = new Set(['changeme123', 'changeme']);
+
 async function verifyPassword(plain: string, stored: string, userId?: string): Promise<boolean> {
   if (!stored) return false;
+  if (DEFAULT_PASSWORDS.has(plain)) return false;
   if (BCRYPT_HASH_RE.test(stored)) {
     const bcrypt = require('bcryptjs');
     return bcrypt.compare(plain, stored);
@@ -7957,7 +7964,14 @@ async function _handleJiraPgApi(
         firstName: String(body.firstName || ''),
         lastName: String(body.lastName || ''),
         role: String(body.role || 'developer'),
-        password: await hashPassword(String(body.password || 'changeme')),
+        // No shared default any more: without a real password the account
+        // gets a random one nobody knows, and the user signs in with
+        // Microsoft as the invite email says.
+        password: await hashPassword(
+          body.password && !DEFAULT_PASSWORDS.has(String(body.password))
+            ? String(body.password)
+            : `${crypto.randomUUID()}${crypto.randomUUID()}`
+        ),
         isActive: false,
       },
     });

@@ -29,3 +29,9 @@ if (!globalThis.__internalJobSecret) {
   globalThis.__internalJobSecret = `${globalThis.crypto.randomUUID()}${globalThis.crypto.randomUUID()}`;
 }
 export const INTERNAL_JOB_SECRET: string = globalThis.__internalJobSecret;
+
+// Headers for the mail pollers' POST to /api/email/receive. That route
+// rejects any caller without this secret (or a logged-in email manager).
+export function internalWebhookHeaders(): Record<string, string> {
+  return { 'Content-Type': 'application/json', 'x-internal-job-secret': INTERNAL_JOB_SECRET };
+}

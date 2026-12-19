@@ -222,7 +222,7 @@ function SettingsContent() {
   const [users, setUsers] = useState<any[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [spaces, setSpaces] = useState<any[]>([]);
-  const [newUser, setNewUser] = useState({ email: '', firstName: '', lastName: '', role: 'developer', password: 'changeme123' });
+  const [newUser, setNewUser] = useState({ email: '', firstName: '', lastName: '', role: 'developer' });
   const [profileForm, setProfileForm] = useState({ firstName: '', lastName: '' });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -241,7 +241,7 @@ function SettingsContent() {
   const [userStatusFilter, setUserStatusFilter] = useState('');
   const [activeUserTab, setActiveUserTab] = useState<'users' | 'groups' | 'access' | 'live'>('users');
   const [showInviteModal, setShowInviteModal] = useState(false);
-  const [inviteForm, setInviteForm] = useState({ email: '', firstName: '', lastName: '', role: 'developer', password: 'changeme123' });
+  const [inviteForm, setInviteForm] = useState({ email: '', firstName: '', lastName: '', role: 'developer' });
   const [inviting, setInviting] = useState(false);
   const invitingRef = useRef(false);
   const usersLastFetchRef = useRef(0);
@@ -411,7 +411,7 @@ function SettingsContent() {
     e.preventDefault();
     try {
       await api.createUser(newUser);
-      setNewUser({ email: '', firstName: '', lastName: '', role: 'developer', password: 'changeme123' });
+      setNewUser({ email: '', firstName: '', lastName: '', role: 'developer' });
       loadUsers(true);
       setMessage('User created successfully');
       setTimeout(() => setMessage(''), 3000);
@@ -2148,7 +2148,7 @@ function SettingsContent() {
           });
         } catch { /* email sending failure should not block user creation */ }
 
-        setInviteForm({ email: '', firstName: '', lastName: '', role: 'developer', password: 'changeme123' });
+        setInviteForm({ email: '', firstName: '', lastName: '', role: 'developer' });
         setShowInviteModal(false);
         loadUsers(true);
         setMessage('User invited successfully — invite email sent to ' + inviteForm.email);

@@ -12,6 +12,7 @@
 
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 
 // Every email in a monitored inbox gets turned into a real ticket, no
 // filtering at all -- fine for genuine customer/colleague requests, but a
@@ -1447,7 +1448,7 @@ export async function testImapConnection(imap: EmailConfig['imap']): Promise<{ o
     startImapPoller(config, async (email) => {
       await fetch(webhookUrl, {
         method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: internalWebhookHeaders(),
         body:    JSON.stringify({
           from: email.from, to: email.to, cc: email.cc,
           subject: email.subject, body: email.body,

@@ -3,6 +3,7 @@
  * Google redirects here after the user picks an account.
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { exchangeGoogleCode } from '@/lib/oauth-service';
 
 export const runtime = 'nodejs';
@@ -33,9 +34,9 @@ export async function GET(req: NextRequest) {
 
   // Start IMAP poller with OAuth token
   try {
-    await fetch(`${appUrl}/api/email/connect`, {
+    await fetch(`http://localhost:${process.env.INTERNAL_PORT || '8080'}/api/email/connect`, {
       method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalWebhookHeaders(),
       body:    JSON.stringify({
         email:             result.email,
         oauthAccessToken:  result.tokens.accessToken,

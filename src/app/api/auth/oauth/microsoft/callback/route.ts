@@ -7,6 +7,7 @@
  *   "email"  — connect email/IMAP for a space (original behaviour)
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { exchangeMicrosoftCode, storeOAuthTokens } from '@/lib/oauth-service';
 import { db } from '@/lib/db';
 
@@ -189,7 +190,7 @@ export async function GET(req: NextRequest) {
     try {
       const connectRes = await fetch(`${internalBase}/api/email/connect`, {
         method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: internalWebhookHeaders(),
         body:    JSON.stringify({
           email: result.email, oauthAccessToken: result.tokens.accessToken,
           oauthRefreshToken: result.tokens.refreshToken, oauthProvider: 'microsoft',

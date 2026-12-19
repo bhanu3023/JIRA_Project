@@ -18,6 +18,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getValidAccessToken } from '@/lib/oauth-service';
 import { stripQuotedContent, sanitizeEmailHtml } from '@/lib/email-service';
+import { sanitizeRichText } from '@/lib/sanitize-rich-text';
+import { isInternalCall, requireUser, canManageAnyEmail } from '@/lib/admin-auth';
 import { isPresalesDept, detectPresalesWorkType } from '@/lib/presales';
 
 export const runtime = 'nodejs';
@@ -424,6 +426,19 @@ function stripJiraNotificationLeakage(text: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  // Only this server's own mail pollers (which send the per-process internal
+  // secret) and logged-in email managers (the space settings "send test
+  // email" panel) may post here. Before, anyone on the internet could post
+  // a fake email and have it saved as a comment under any staff member's
+  // name, or create tickets.
+  if (!isInternalCall(req)) {
+    const auth = await requireUser(req);
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (!(await canManageAnyEmail(auth.userId, auth.role))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+  }
+
   let from = '', to = '', cc = '', subject = '', body = '', messageId = '', inReplyTo = '', references = '';
   let attachments: any[] = [];
 
@@ -788,6 +803,10 @@ export async function POST(req: NextRequest) {
           .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
         cleanBody = stripSignature(stripQuotedContent(decodedBody));
       }
+      // The steps above decode entities like &lt; back into a real "<", so a
+      // reply could carry working HTML (e.g. an <img onerror=...>). Clean it
+      // with the same rules as comments typed in the app before storing.
+      cleanBody = sanitizeRichText(cleanBody);
       if (cleanBody) {
         // Second, content-based dedup layer -- the messageId guard above
         // only catches a true duplicate delivery of the exact same RFC
@@ -956,7 +975,10 @@ export async function POST(req: NextRequest) {
 
   // Clean body — sanitize HTML, strip Outlook reading-pane junk, Jira notification
   // leakage, and forwarded/quoted content so only the sender's own words are stored.
-  const cleanBody = cleanMimeBody(body);
+  // cleanMimeBody's own HTML filter is regex-based and can be bypassed, and
+  // its raw-MIME path does no HTML filtering at all, so finish with the same
+  // sanitizer the app uses for descriptions typed in the editor.
+  const cleanBody = sanitizeRichText(cleanMimeBody(body));
 
   // RR-assign to the queue department linked to this email address
   let rrAssigneeId: string | null = null;

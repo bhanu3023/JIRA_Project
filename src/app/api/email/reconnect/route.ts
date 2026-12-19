@@ -4,6 +4,7 @@
  * that has a token but no active poller. Called automatically on page load.
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { getAllOAuthEmails, getValidAccessToken, getOAuthTokens, reloadTokensFromDisk } from '@/lib/oauth-service';
 import { startImapPoller, isPollerActiveForEmail } from '@/lib/email-service';
 import { registerEmailAddress } from '@/lib/jira-dev-mock';
@@ -143,7 +144,7 @@ export async function POST(req: NextRequest) {
         async (parsedEmail) => {
           await fetch(webhookUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: internalWebhookHeaders(),
             body: JSON.stringify({
               from: parsedEmail.from, to: parsedEmail.to, cc: parsedEmail.cc,
               subject: parsedEmail.subject, body: parsedEmail.body,
@@ -260,7 +261,7 @@ export async function POST(req: NextRequest) {
         async (parsedEmail) => {
           await fetch(webhookUrl, {
             method:  'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: internalWebhookHeaders(),
             body: JSON.stringify({
               from: parsedEmail.from, to: parsedEmail.to, cc: parsedEmail.cc,
               subject: parsedEmail.subject, body: parsedEmail.body,
