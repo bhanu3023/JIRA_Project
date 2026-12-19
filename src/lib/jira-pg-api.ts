@@ -1530,6 +1530,24 @@ async function runMonitorAgentScan(): Promise<{ slaNotified: number; dueDateNoti
         const prev = byIssue.get(c.row.id);
         if (!prev || new Date(c.dueTime).getTime() < new Date(prev.dueTime).getTime()) byIssue.set(c.row.id, c);
       }
+      // Which of these already have their "SLA breached — <dept>" entry, in
+      // ONE query. This used to be one query per breached ticket on every
+      // 30s run, and breached-but-open tickets pile up day by day.
+      const loggedBreaches = new Set<string>();
+      try {
+        const ids = Array.from(byIssue.keys());
+        const logged = await pool.query(
+          `SELECT "issueId", "newValue" FROM issue_history
+           WHERE "issueId" = ANY($1::text[]) AND field = 'sla' AND "newValue" LIKE 'SLA breached —%'`,
+          [ids],
+        );
+        for (const r of logged.rows) loggedBreaches.add(`${r.issueId}\u0000${r.newValue}`);
+      } catch { byIssue.clear(); } // can't tell what's logged; skip this run rather than double-log
+      const alreadyLogged = (issueId: string, base: string) => {
+        if (loggedBreaches.has(`${issueId}\u0000${base}`)) return true;
+        for (const k of Array.from(loggedBreaches)) if (k.startsWith(`${issueId}\u0000${base} (`)) return true;
+        return false;
+      };
       for (const { row, dueTime, startedAt } of Array.from(byIssue.values())) {
         // One breach entry per department per ticket. This scan keeps seeing
         // the department as breached for as long as its clock runs (and again
@@ -1539,13 +1557,7 @@ async function runMonitorAgentScan(): Promise<{ slaNotified: number; dueDateNoti
         // blamed Akhila Aenkoju, who only picked it up two hours later. Each
         // other department still gets its own entry when it breaches.
         const base = `SLA breached — ${row.current_department || ''}`.trim();
-        try {
-          const loggedForDept = await (db as any).issueHistory.findFirst({
-            where: { issueId: row.id, field: 'sla', OR: [{ newValue: base }, { newValue: { startsWith: `${base} (` } }] },
-            select: { id: true },
-          });
-          if (loggedForDept) continue;
-        } catch { continue; }
+        if (alreadyLogged(row.id, base)) continue;
         // Stamp it at the moment the clock actually ran out, not whenever this
         // scan noticed (a restart can delay that). A due time before this
         // department's current stint began means it ran out during an earlier
@@ -2598,10 +2610,23 @@ if (!globalThis.__monitorAgentInterval && process.env.DISABLE_BACKGROUND_JOBS !=
   runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] initial run failed:', e?.message));
   runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] initial run failed:', e?.message));
   runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] initial run failed:', e?.message));
+  // Skip a tick while the previous one is still running. Without this a
+  // run that took longer than 30s (more open tickets every day) had the next
+  // one start on top of it, and they kept stacking up on the DB pool.
+  let monitorRunning = false;
   globalThis.__monitorAgentInterval = setInterval(() => {
-    runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] scheduled run failed:', e?.message));
-    runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] scheduled run failed:', e?.message));
-    runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] scheduled run failed:', e?.message));
+    if (monitorRunning) { console.warn('[MonitorAgent] previous run still going -- skipping this tick'); return; }
+    monitorRunning = true;
+    const started = Date.now();
+    Promise.allSettled([
+      runMonitorAgentScan().catch((e) => console.error('[MonitorAgent] scheduled run failed:', e?.message)),
+      runMigration15MinWarningScan().catch((e) => console.error('[MonitorAgent:Migration15Min] scheduled run failed:', e?.message)),
+      runSanityWarningScan().catch((e) => console.error('[MonitorAgent:Sanity1h] scheduled run failed:', e?.message)),
+    ]).finally(() => {
+      monitorRunning = false;
+      const took = Date.now() - started;
+      if (took > 10_000) console.warn(`[MonitorAgent] run took ${took}ms`);
+    });
   }, 30 * 1000);
 }
 

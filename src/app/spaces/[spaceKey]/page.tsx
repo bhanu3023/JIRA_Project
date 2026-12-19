@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
+import { setVisibleInterval } from '@/lib/visible-interval';
 import { typeIcons, getInitials, getIssueStatus, getEffectiveIssueStatus, timeAgo, formatJiraDateTime, resolveStatusColor, getDeptColor, buildMentionHtml } from '@/lib/utils';
 import CommentReactions from '@/components/ui/CommentReactions';
 import { resolveSlaGoal } from '@/lib/sla-goal';
@@ -854,11 +855,10 @@ function SpaceDetailContent() {
   // Auto-refresh Sent/Watching every 15s — silent background refresh, never clears display
   useEffect(() => {
     if (queueFilter !== 'sent-watching' || !spaceKey || !deptParam) return;
-    const interval = setInterval(() => {
+    return setVisibleInterval(() => {
       const params: Record<string, string> = { spaceKey, page: '1', limit: '100', sentDept: deptParam };
       prefetchIssues(params).catch(() => {});
     }, 15_000);
-    return () => clearInterval(interval);
   }, [queueFilter, spaceKey, deptParam, prefetchIssues]);
 
   // Deliberately NOT prefetching all-open/assigned/unassigned/my-queue/all-requests here
@@ -879,7 +879,8 @@ function SpaceDetailContent() {
     const isDeptQueue = currentSpace?.type === 'dept_queue' || allCustomQueues.length > 0;
     if (!isDeptQueue) return;
     if (queueFilter === 'dept_closed') return; // handled by its own interval below
-    const id = setInterval(() => {
+    // All board refreshes here run only while the tab is visible (lib/visible-interval).
+    return setVisibleInterval(() => {
       const params: Record<string, string> = { spaceKey };
       if (queueFilter.startsWith('cq_') && activeCustomQueue?.name) {
         params.dept = activeCustomQueue.name;
@@ -900,7 +901,6 @@ function SpaceDetailContent() {
       }
       prefetchIssues(params).catch(() => {});
     }, 15000);
-    return () => clearInterval(id);
   }, [spaceKey, queueFilter, deptParam, currentPage, activeCustomQueue, currentSpace?.type, allCustomQueues.length, prefetchIssues]);
 
   // Auto-refresh Worked on (dept_closed) every 30s. Only while still on page
@@ -909,10 +909,9 @@ function SpaceDetailContent() {
   // seconds while they were reading through their older history.
   useEffect(() => {
     if (queueFilter !== 'dept_closed' || !spaceKey || !deptParam) return;
-    const id = setInterval(() => {
+    return setVisibleInterval(() => {
       if (closedIssuesPage === 1) fetchClosedIssues(spaceKey, deptParam, effectiveViewUserParam);
     }, 30_000);
-    return () => clearInterval(id);
   }, [queueFilter, spaceKey, deptParam, effectiveViewUserParam, closedIssuesPage, fetchClosedIssues]);
 
   // Auto-refresh every 30s for regular (non-dept-queue) spaces — silent background refresh, never clears display
@@ -920,7 +919,7 @@ function SpaceDetailContent() {
     const isDeptQueue = currentSpace?.type === 'dept_queue' || allCustomQueues.length > 0;
     if (isDeptQueue) return; // dept_queue spaces already handled above
     if (!spaceKey || !queueFilter || queueFilter === 'queues' || queueFilter === 'summary') return;
-    const id = setInterval(() => {
+    return setVisibleInterval(() => {
       const params: Record<string, string> = { spaceKey, page: String(currentPage), limit: '100' };
       if (queueFilter === 'assigned' || queueFilter === 'unassigned' || queueFilter === 'my-queue') params.excludeDone = 'true';
       if (queueFilter === 'unassigned') params.unassigned = 'true';
@@ -935,7 +934,6 @@ function SpaceDetailContent() {
       if (queueFilter === 'all-requests' || queueFilter === 'all-open') params.limit = String(PAGE_SIZE);
       prefetchIssues(params).catch(() => {});
     }, 30_000);
-    return () => clearInterval(id);
   }, [spaceKey, queueFilter, currentPage, currentSpace?.type, allCustomQueues.length, user?.id, prefetchIssues]);
 
   // Custom-field columns are now derived in the RR-departments effect above,

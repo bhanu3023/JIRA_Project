@@ -6,6 +6,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
+import { setVisibleInterval } from '@/lib/visible-interval';
 import { timeAgo, cn, getEffectiveIssueStatus, resolveStatusColor } from '@/lib/utils';
 import StatusBadge from '@/components/ui/StatusBadge';
 import Link from 'next/link';
@@ -1673,8 +1674,8 @@ export default function FiltersPage() {
   // page never got one. Silent background refresh, same as those: never
   // clears what's currently shown while the new fetch is in flight.
   useEffect(() => {
-    const id = setInterval(() => { fetchIssues(); }, 60_000);
-    return () => clearInterval(id);
+    // Only while the tab is visible (lib/visible-interval).
+    return setVisibleInterval(() => { fetchIssues(); }, 60_000);
   }, [fetchIssues]);
 
   /* export current filter results to CSV — same params as the live table,

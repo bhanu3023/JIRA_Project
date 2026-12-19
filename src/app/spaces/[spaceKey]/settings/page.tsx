@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api, type SanitySlaHours } from '@/lib/api';
+import { setVisibleInterval } from '@/lib/visible-interval';
 import { getInitials } from '@/lib/utils';
 import {
   Settings, Users, Tag, GitBranch, Clock, ShieldCheck, Bell,
@@ -3401,8 +3402,8 @@ function SpaceSettingsContent() {
   useEffect(() => {
     emailPollErrorsRef.current = 0; // reset counter on spaceKey change
     loadEmailLogs();
-    const interval = setInterval(loadEmailLogs, 10000);
-    return () => clearInterval(interval);
+    // Only while the tab is visible (lib/visible-interval).
+    return setVisibleInterval(loadEmailLogs, 10000);
   }, [spaceKey, loadEmailLogs]);
 
   useEffect(() => {

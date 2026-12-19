@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
+import { setVisibleInterval } from '@/lib/visible-interval';
 import { parseTimeSpent, TIME_SPENT_PLACEHOLDER, TIME_SPENT_HINT, todayLocalDate, workDateToIso, formatWorklogWhen } from '@/lib/time-spent';
 import { typeIcons, formatDate, formatDateTime, formatJiraDateTime, timeAgo, getInitials, getEffectiveIssueStatus, resolveStatusColor, getDeptColor, getAvatarColor, buildMentionHtml } from '@/lib/utils';
 import StatusBadge from '@/components/ui/StatusBadge';
@@ -1016,8 +1017,8 @@ export default function IssueDetailPage() {
         }
       } catch { /* ignore */ }
     };
-    const interval = setInterval(syncSLA, 30000);
-    return () => clearInterval(interval);
+    // Only while the tab is visible (lib/visible-interval).
+    return setVisibleInterval(syncSLA, 30000);
   }, [currentIssue?.id, currentIssue?.spaceId, currentIssue?.key]);
 
   // ── Notification sound + polling for new comments on CUSTM (Customer_Board) ──
@@ -1052,7 +1053,10 @@ export default function IssueDetailPage() {
     const seed = (currentIssue.comments || []).map((c: any) => c.id);
     knownCommentIds.current = new Set(seed);
 
-    const poll = setInterval(async () => {
+    // Only while the tab is visible (lib/visible-interval) -- except on
+    // Customer_Board, whose new-comment chime is meant for exactly the case
+    // where the agent is in another tab, so it keeps polling there.
+    const pollFn = async () => {
       // Don't silently overwrite the ticket out from under someone mid-edit
       // -- a field being edited or a comment draft in progress means don't
       // touch local state until they're done, even if the poll fires.
@@ -1083,9 +1087,12 @@ export default function IssueDetailPage() {
         if (hasNewComment) playNotificationSound();
         if (hasNewComment || changed) loadIssue(issueKey);
       } catch { /* ignore polling errors */ }
-    }, 15000);
-
-    return () => clearInterval(poll);
+    };
+    if (currentIssue.spaceKey === 'CUSTM') {
+      const poll = setInterval(pollFn, 15000);
+      return () => clearInterval(poll);
+    }
+    return setVisibleInterval(pollFn, 15000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentIssue?.spaceKey, currentIssue?.id, issueKey]);
 

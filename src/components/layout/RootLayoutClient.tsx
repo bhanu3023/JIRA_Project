@@ -63,10 +63,14 @@ export default function RootLayoutClient({ children }: { children: React.ReactNo
   useEffect(() => {
     if (isAuthPage) return;
     const sessionKey = 'pollers_reconnected_at';
-    const last = Number(sessionStorage.getItem(sessionKey) || 0);
-    // Only reconnect at most once every 10 minutes to avoid hammering the server
-    if (Date.now() - last < 10 * 60 * 1000) return;
-    sessionStorage.setItem(sessionKey, String(Date.now()));
+    // At most once every 30 minutes per browser -- localStorage, not
+    // sessionStorage, so every new tab doesn't count as a fresh session. The
+    // server also restarts stopped pollers on its own every 5 minutes
+    // (instrumentation.ts), so this is only a backstop.
+    let last = 0;
+    try { last = Number(localStorage.getItem(sessionKey) || 0); } catch {}
+    if (Date.now() - last < 30 * 60 * 1000) return;
+    try { localStorage.setItem(sessionKey, String(Date.now())); } catch {}
     fetch('/api/email/reconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
       .then(r => r.json())
       .then(d => { if (d.started?.length) console.log('[App] Auto-reconnected pollers:', d.started); })

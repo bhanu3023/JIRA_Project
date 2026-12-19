@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Lock, Clock } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useStore } from '@/store';
+import { setVisibleInterval } from '@/lib/visible-interval';
 
 type Section = 'reports' | 'test_repo' | 'mbr';
 
@@ -53,8 +54,7 @@ export default function AccessGate({ section }: { section: Section }) {
   // re-render past this component automatically -- no reload needed.
   useEffect(() => {
     if (status !== 'pending') return;
-    const id = setInterval(() => { loadUser(); }, 8000);
-    return () => clearInterval(id);
+    return setVisibleInterval(() => { loadUser(); }, 8000);
   }, [status, loadUser]);
 
   const handleRequest = async () => {

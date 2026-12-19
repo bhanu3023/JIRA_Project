@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useStore } from '@/store';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api';
+import { setVisibleInterval } from '@/lib/visible-interval';
 import { cn, priorityColors, timeAgo } from '@/lib/utils';
 import { isManager } from '@/lib/permissions';
 import DotLoader from '@/components/ui/DotLoader';
@@ -1037,7 +1038,7 @@ export default function MyDashboardPage() {
   }, [viewedUserId, viewedQueueDept, dateRangeKey]);
 
   useEffect(() => {
-    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let stopPolling: (() => void) | null = null;
     load(false);
     // Live sync: only while an actual queue dashboard is being viewed (the
     // personal dashboard never polls). One interval per effect run, always
@@ -1046,11 +1047,12 @@ export default function MyDashboardPage() {
     // navigating away entirely, can never leave a second interval stacked
     // on top, nor keep polling after the view is no longer active.
     if (viewedQueueDept) {
-      intervalId = setInterval(() => load(true), 10_000);
+      // Only while the tab is visible (lib/visible-interval).
+      stopPolling = setVisibleInterval(() => load(true), 10_000);
     } else {
       setLastSyncedAt(null);
     }
-    return () => { if (intervalId) clearInterval(intervalId); };
+    return () => { if (stopPolling) stopPolling(); };
   }, [load, viewedQueueDept]);
 
   if (loading || !data) {

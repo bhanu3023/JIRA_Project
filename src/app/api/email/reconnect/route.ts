@@ -20,8 +20,17 @@ export async function POST(req: NextRequest) {
   // Sync in-memory token store from disk (picks up spaceKey and other updates)
   reloadTokensFromDisk();
 
-  // Ensure persistent processed_emails table exists and pre-load all processed message IDs
-  try {
+  // Ensure persistent processed_emails table exists and pre-load all processed
+  // message IDs -- ONCE per server process. This route is called from every
+  // browser session's first page load, and it used to re-read the whole of
+  // processed_emails (one row per email ever received, growing every day:
+  // ~850k rows / 300+ MB) plus a full scan of issues on every one of those
+  // calls -- about 100 GB a day out of Postgres, and getting worse daily.
+  // Once loaded, the in-memory set is kept current by the pollers and the
+  // webhook themselves, and the webhook's INSERT ... ON CONFLICT check on
+  // processed_emails stays the real duplicate guard either way.
+  if (!(globalThis as any).__processedMsgIdsLoaded) try {
+    (globalThis as any).__processedMsgIdsLoaded = true;
     const { pgPool: pool } = await import('@/lib/pg-pool');
 
     // Create the table if it doesn't exist (survives ticket deletions)
@@ -60,7 +69,10 @@ export async function POST(req: NextRequest) {
     (globalThis as any).__processedMsgIds = processedIds;
     (globalThis as any).__processedMsgIdsLoaded = true;
     console.log(`[Reconnect] Merged ${res.rows.length} processed message IDs from DB (now tracking ${processedIds.size} total)`);
-  } catch (e) { console.error('[Reconnect] Failed to pre-load processed IDs:', e); }
+  } catch (e) {
+    (globalThis as any).__processedMsgIdsLoaded = false; // let the next call try again
+    console.error('[Reconnect] Failed to pre-load processed IDs:', e);
+  }
 
   const emails = getAllOAuthEmails();
   const started: string[] = [];
