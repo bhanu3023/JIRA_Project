@@ -7762,7 +7762,10 @@ async function _handleJiraPgApi(
       await writeFile(nodePath.join(dir, safeName), buf);
       return json({ url: `/api/uploads/tmp/${id}/${safeName}`, filename: safeName, size: file.size });
     } catch (e: any) {
-      return json({ error: e?.message || 'Upload failed' }, 500);
+      // Detail goes to the server log, not to the user (it can carry file
+      // system paths and internal error text).
+      console.error('[Upload] Failed:', e?.message || e);
+      return json({ error: 'Upload failed' }, 500);
     }
   }
 
@@ -8567,6 +8570,11 @@ async function _handleJiraPgApi(
     const spaceKey = rrConfigMatch[1].toUpperCase();
     const space = await db.space.findFirst({ where: { key: spaceKey } });
     if (!space) return json({ error: 'Not found' }, 404);
+    // Global admins/leads, the space's admins, or its queue admins (who set
+    // round-robin from the queue page). Was open to any logged-in user.
+    if (!isAdmin && !(await canManageSpaceEmail(userId!, currentUser?.role || '', spaceKey, null))) {
+      return json({ error: 'Only space or queue admins can change round-robin settings.' }, 403);
+    }
     const body = await readJson(req);
     await saveRrConfig(space.id, (body.departments as any) || []);
     return json({ ok: true });
@@ -8576,6 +8584,14 @@ async function _handleJiraPgApi(
   const subBoardsMatch = path.match(/^spaces\/([^/]+)\/sub-boards$/);
   if (subBoardsMatch && method === 'POST') {
     const sk = subBoardsMatch[1].toUpperCase();
+    // Global admins or this space's admins only (was open to anyone).
+    if (!isAdmin) {
+      const sm = await pool.query(
+        `SELECT 1 FROM space_members sm JOIN spaces s ON s.id = sm."spaceId" WHERE UPPER(s.key) = $1 AND sm."userId" = $2 AND sm.role = 'admin' LIMIT 1`,
+        [sk, userId]
+      ).catch(() => ({ rows: [] as any[] }));
+      if (!sm.rows.length) return json({ error: 'Only space admins can change sub-boards.' }, 403);
+    }
     const body = await readJson(req);
     const keys: string[] = (body.subBoardKeys || []).map((k: string) => k.toUpperCase());
     await pool.query(`UPDATE spaces SET sub_board_keys = $1::text[] WHERE key = $2`, [keys, sk]);
@@ -12498,21 +12514,28 @@ async function _handleJiraPgApi(
       include: { space: true, assignee: true, status: true, reporter: true }
     });
     if (!issue) return json({ error: 'Not found' }, 404);
+    // Same ticket-access rule as every other ticket route (was missing here,
+    // so anyone could move any ticket whose department wasn't set).
+    if (!(await canAccessIssue(issue, userId, isAdmin))) return json({ error: 'Not found' }, 404);
 
     // Only the department that currently owns this ticket (or an admin) can
     // move it elsewhere — a dept just monitoring it via Sent/Watching shouldn't
     // be able to transfer a ticket it no longer manages.
     if (!isAdmin) {
+      let currentDept: string | null = null;
       try {
         const deptRow = await pool.query(`SELECT current_department FROM issues WHERE key=$1 LIMIT 1`, [key]);
-        const currentDept: string | null = deptRow.rows[0]?.current_department || null;
-        if (currentDept && issue.space?.key) {
-          const authorized = await isUserAuthorizedForDeptQueue(issue.space.key, currentDept, userId);
-          if (!authorized) {
-            return json({ error: `You can view and comment on this ticket, but it has moved to ${currentDept} — only that queue can move it.` }, 403);
-          }
+        currentDept = deptRow.rows[0]?.current_department || null;
+      } catch {
+        // Used to fail open (allow the move) when this lookup failed.
+        return json({ error: 'Could not check who owns this ticket. Please try again.' }, 503);
+      }
+      if (currentDept && issue.space?.key) {
+        const authorized = await isUserAuthorizedForDeptQueue(issue.space.key, currentDept, userId);
+        if (!authorized) {
+          return json({ error: `You can view and comment on this ticket, but it has moved to ${currentDept} — only that queue can move it.` }, 403);
         }
-      } catch { /* fail open on lookup errors */ }
+      }
     }
 
     //Ã¢â€â‚¬Ã¢â€â‚¬ Single-board mode: no targetBoard or same board as source Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
@@ -13226,8 +13249,17 @@ async function _handleJiraPgApi(
     _mark('primary-issue-fetch');
     if (!issue) {
       // Try to import from Jira on-demand
-      const imported = await importIssueFromJira(key);
-      if (imported) return json(imported);
+      const imported: any = await importIssueFromJira(key);
+      if (imported) {
+        // The freshly imported ticket gets the same access check as any
+        // other: before, any user could read any Jira ticket by its key.
+        const row = await db.issue.findFirst({
+          where: imported.id ? { id: String(imported.id) } : { key },
+          select: { spaceId: true, reporterId: true, assigneeId: true },
+        }).catch(() => null);
+        if (!row || !(await canAccessIssue(row, userId, isAdmin))) return json({ error: 'Not found' }, 404);
+        return json(imported);
+      }
       return json({ error: 'Issue not found' }, 404);
     }
     // A logged-in user with zero membership in this ticket's space (and who
@@ -18901,6 +18933,11 @@ async function _handleJiraPgApi(
     const [, wfId, statusId] = wfStatusPatch;
     const gate = await requireWorkflowAdmin(wfId);
     if (!gate.ok) return gate.res;
+    // The status must belong to this space (an admin of one space could
+    // otherwise edit another space's statuses by id).
+    if (!(await db.status.findFirst({ where: { id: statusId, spaceId: gate.space.id }, select: { id: true } }))) {
+      return json({ error: 'Not found' }, 404);
+    }
     const body = await readJson(req);
     const data: any = {};
     if (body.name !== undefined) data.name = body.name;
@@ -18915,6 +18952,9 @@ async function _handleJiraPgApi(
     const [, wfId, statusId] = wfStatusPatch;
     const gate = await requireWorkflowAdmin(wfId);
     if (!gate.ok) return gate.res;
+    if (!(await db.status.findFirst({ where: { id: statusId, spaceId: gate.space.id }, select: { id: true } }))) {
+      return json({ error: 'Not found' }, 404);
+    }
     // Delete transitions first (cascade not guaranteed for status FK)
     await (db as any).workflowTransition.deleteMany({
       where: { OR: [{ fromStatusId: statusId }, { toStatusId: statusId }] },
@@ -18931,7 +18971,8 @@ async function _handleJiraPgApi(
     const body = await readJson(req);
     const statusIds: string[] = Array.isArray(body.statusIds) ? body.statusIds : [];
     for (let i = 0; i < statusIds.length; i++) {
-      await db.status.update({ where: { id: statusIds[i] }, data: { order: i } });
+      // updateMany scoped to this space: ids from another space are ignored.
+      await db.status.updateMany({ where: { id: String(statusIds[i]), spaceId: gate.space.id }, data: { order: i } });
     }
     return json({ ok: true });
   }
@@ -18944,6 +18985,8 @@ async function _handleJiraPgApi(
     if (!gate.ok) return gate.res;
     const space = gate.space;
     const body = await readJson(req);
+    const ownStatuses = await db.status.count({ where: { id: { in: [String(body.fromStatusId), String(body.toStatusId)] }, spaceId: space.id } });
+    if (ownStatuses !== 2) return json({ error: 'Both statuses must belong to this space.' }, 400);
     const tr = await (db as any).workflowTransition.upsert({
       where: { spaceId_fromStatusId_toStatusId: { spaceId: space.id, fromStatusId: body.fromStatusId, toStatusId: body.toStatusId } },
       create: { spaceId: space.id, fromStatusId: body.fromStatusId, toStatusId: body.toStatusId, name: body.name || '' },
@@ -18958,7 +19001,9 @@ async function _handleJiraPgApi(
     const [, wfId, transId] = wfTransDel;
     const gate = await requireWorkflowAdmin(wfId);
     if (!gate.ok) return gate.res;
-    await (db as any).workflowTransition.delete({ where: { id: transId } });
+    // Only a transition of this space.
+    const removed = await (db as any).workflowTransition.deleteMany({ where: { id: transId, spaceId: gate.space.id } });
+    if (!removed.count) return json({ error: 'Not found' }, 404);
     return json({ ok: true });
   }
 
@@ -18966,9 +19011,10 @@ async function _handleJiraPgApi(
   const wfDefaults = path.match(/^workflows\/([^/]+)\/transitions\/defaults$/);
   if (wfDefaults && method === 'POST') {
     const wfId = wfDefaults[1];
-    const sk = wfId.replace(/^wf_/, '').toUpperCase();
-    const space = await db.space.findUnique({ where: { key: sk } });
-    if (!space) return json({ error: 'Not found' }, 404);
+    // Same admin gate as the other workflow writes (this one had none).
+    const gate = await requireWorkflowAdmin(wfId);
+    if (!gate.ok) return gate.res;
+    const space = gate.space;
     const statuses = await db.status.findMany({ where: { spaceId: space.id } });
     let created = 0;
     for (const from of statuses) {
@@ -21163,7 +21209,8 @@ async function _handleJiraPgApi(
         return json({ id: att.id, url: att.url, originalName: att.filename, mimeType: att.mimeType, size: att.size, createdAt: att.createdAt, autoReopened: attachmentReopened });
       } catch (e: any) {
         console.error('[attachments] upload error:', e);
-        return json({ error: 'Upload failed', detail: e?.message }, 500);
+        // Detail stays in the server log (see above), not in the response.
+        return json({ error: 'Upload failed' }, 500);
       }
     }
     if (method === 'GET') {

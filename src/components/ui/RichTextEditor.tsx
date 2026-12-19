@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useCallback, useState } from 'react';
+import { sanitizeForDisplay } from '@/lib/kb-sanitize';
 import {
   Bold, Italic, Underline, Strikethrough,
   List, ListOrdered, Code, Quote, Link2,
@@ -281,7 +282,10 @@ export default function RichTextEditor({
     const el = editorRef.current;
     if (!el) return;
     if (value === lastEmitted.current) return; // this value came from us — DOM already reflects it
-    if (el.innerHTML !== (value ?? '')) el.innerHTML = value ?? '';
+    // Stored content is cleaned before it goes into the live editor, where
+    // e.g. an <img onerror> from old or imported data would otherwise run.
+    // editor:true keeps the editor's own markup (contenteditable chips).
+    if (el.innerHTML !== (value ?? '')) el.innerHTML = value ? sanitizeForDisplay(value, { ticket: true, editor: true }) : '';
     // New content just landed from outside (e.g. switching which ticket is
     // loaded) -- re-baseline what "intact" means before any edit can be
     // compared against it.

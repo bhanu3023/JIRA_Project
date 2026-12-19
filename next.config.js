@@ -59,7 +59,13 @@ const nextConfig = {
         headers: [
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
-          { key: 'X-XSS-Protection', value: '1; mode=block' },
+          // Browsers only honour this over HTTPS: once seen, they refuse to
+          // load the site over plain http for 180 days. No includeSubDomains,
+          // so other sites on the parent domain are unaffected.
+          { key: 'Strict-Transport-Security', value: 'max-age=15552000' },
+          // The old XSS auditor this header controlled is gone from modern
+          // browsers and could itself be abused; '0' is the current advice.
+          { key: 'X-XSS-Protection', value: '0' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
           // Hotjar needs every one of the hotjar.com/hotjar.io entries below; with a partial

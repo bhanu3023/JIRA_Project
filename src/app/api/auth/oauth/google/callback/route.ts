@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { exchangeGoogleCode } from '@/lib/oauth-service';
+import { readOAuthState, safeReturnPath } from '@/lib/oauth-state';
 
 export const runtime = 'nodejs';
 
@@ -17,11 +18,11 @@ export async function GET(req: NextRequest) {
 
   let spaceKey  = 'INFRA';
   let returnUrl = `/spaces/INFRA/settings?tab=email`;
-  try {
-    const parsed = JSON.parse(Buffer.from(state, 'base64url').toString());
-    spaceKey  = parsed.spaceKey  || spaceKey;
-    returnUrl = parsed.returnUrl || returnUrl;
-  } catch {}
+  // Only a state this server signed for this browser (see oauth-state.ts).
+  const parsed = readOAuthState(req, state);
+  if (!parsed) return NextResponse.redirect(`${appUrl}/auth/login?oauth_error=${encodeURIComponent('Sign-in link expired or invalid. Please try again.')}`);
+  spaceKey  = String(parsed.spaceKey || spaceKey);
+  returnUrl = safeReturnPath(parsed.returnUrl, returnUrl);
 
   const failUrl = `${appUrl}${returnUrl}${returnUrl.includes('?') ? '&' : '?'}oauth_error=${encodeURIComponent(error || 'unknown_error')}`;
 

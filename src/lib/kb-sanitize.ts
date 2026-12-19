@@ -25,16 +25,25 @@ function isSafeUrl(value: string, forImage: boolean): boolean {
   return !/^[a-z][a-z0-9+.-]*:/.test(v); // relative URL with no scheme
 }
 
-function cleanNode(node: Element) {
+export interface DisplayOptions {
+  /** Ticket content: also allow <details>/<summary>, keep links' own target. */
+  ticket?: boolean;
+  /** Loading into the rich text editor: keep its own editing markup
+   *  (contenteditable, the image "remove" control). */
+  editor?: boolean;
+}
+const TICKET_TAGS = new Set(['details', 'summary']);
+
+function cleanNode(node: Element, opts: DisplayOptions) {
   for (const child of Array.from(node.children)) {
     const tag = child.tagName.toLowerCase();
     // The editor's hover-only "remove image" control isn't article content.
-    if (DROP_TAGS.has(tag) || child.hasAttribute('data-rte-img-remove')) {
+    if (DROP_TAGS.has(tag) || (!opts.editor && child.hasAttribute('data-rte-img-remove'))) {
       child.remove();
       continue;
     }
-    cleanNode(child);
-    if (!ALLOWED_TAGS.has(tag)) {
+    cleanNode(child, opts);
+    if (!ALLOWED_TAGS.has(tag) && !(opts.ticket && TICKET_TAGS.has(tag))) {
       child.replaceWith(...Array.from(child.childNodes));
       continue;
     }
@@ -42,6 +51,7 @@ function cleanNode(node: Element) {
       const name = attr.name.toLowerCase();
       const keep =
         name.startsWith('data-') ||
+        (opts.editor && name === 'contenteditable' && /^(true|false)$/i.test(attr.value)) ||
         (ALLOWED_ATTRS.has(name) &&
           (name !== 'href' || isSafeUrl(attr.value, false)) &&
           (name !== 'src' || isSafeUrl(attr.value, true)) &&
@@ -49,13 +59,17 @@ function cleanNode(node: Element) {
       if (!keep) child.removeAttribute(attr.name);
     }
     if (tag === 'a') {
-      child.setAttribute('target', '_blank');
-      child.setAttribute('rel', 'noopener noreferrer');
+      if (!opts.ticket || child.getAttribute('target') === '_blank') {
+        child.setAttribute('target', '_blank');
+        child.setAttribute('rel', 'noopener noreferrer');
+      } else {
+        child.removeAttribute('target');
+      }
     }
   }
 }
 
-export function sanitizeForDisplay(html: string): string {
+export function sanitizeForDisplay(html: string, opts: DisplayOptions = {}): string {
   if (typeof window === 'undefined' || !html) return '';
   const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
   // Comments can't run script, but drop them so nothing odd survives.
@@ -63,6 +77,6 @@ export function sanitizeForDisplay(html: string): string {
   const comments: Node[] = [];
   while (walker.nextNode()) comments.push(walker.currentNode);
   comments.forEach((c) => c.parentNode?.removeChild(c));
-  cleanNode(doc.body);
+  cleanNode(doc.body, opts);
   return doc.body.innerHTML;
 }

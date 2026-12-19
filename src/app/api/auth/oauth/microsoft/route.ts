@@ -4,13 +4,17 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getMicrosoftAuthUrl } from '@/lib/oauth-service';
+import { createOAuthState, safeReturnPath } from '@/lib/oauth-state';
+import { requireUser, canManageSpaceEmail } from '@/lib/admin-auth';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const spaceKey  = searchParams.get('spaceKey')  || 'INFRA';
-  const returnUrl = searchParams.get('returnUrl') || `/spaces/${spaceKey}/settings?tab=email`;
+  // Only a plain path on this site (was: any string, appended to the app
+  // URL after sign-in -- "@evil.com" made it an open redirect).
+  const returnUrl = safeReturnPath(searchParams.get('returnUrl'), `/spaces/${spaceKey}/settings?tab=email`);
 
   const clientId = process.env.MICROSOFT_CLIENT_ID;
   if (!clientId) {
@@ -37,7 +41,22 @@ export async function GET(req: NextRequest) {
   // account's OAuth token for outbound Graph sending without also
   // (re-)registering it as an inbound Connected email account.
   const senderOnly  = searchParams.get('senderOnly') === 'true';
-  const state       = Buffer.from(JSON.stringify({ spaceKey, returnUrl, mode, loginHint, department, senderOnly, ts: Date.now() })).toString('base64url');
 
-  return NextResponse.redirect(getMicrosoftAuthUrl(redirectUri, state, loginHint, mode === 'login' ? 'login' : 'email'));
+  // Connecting a mailbox to a space (every mode except sign-in) needs a
+  // logged-in user who manages that space's or queue's email. Before,
+  // anyone could link their own mailbox to any space, feeding its mail
+  // into that space's ticket queue.
+  if (mode !== 'login') {
+    const auth = await requireUser(req);
+    if (!auth.ok) return NextResponse.redirect(new URL('/auth/login', req.url));
+    if (!(await canManageSpaceEmail(auth.userId, auth.role, spaceKey, department || null))) {
+      const base = returnUrl.includes('?') ? returnUrl : `${returnUrl}?tab=email`;
+      return NextResponse.redirect(new URL(`${base}&oauth_error=${encodeURIComponent('Only space or queue admins can connect email for this space.')}`, req.url));
+    }
+  }
+
+  const res = new NextResponse(null, { status: 307 });
+  const state = createOAuthState(res, { spaceKey, returnUrl, mode, loginHint, department, senderOnly });
+  res.headers.set('Location', getMicrosoftAuthUrl(redirectUri, state, loginHint, mode === 'login' ? 'login' : 'email'));
+  return res;
 }

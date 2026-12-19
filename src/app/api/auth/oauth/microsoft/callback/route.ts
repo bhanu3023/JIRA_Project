@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { internalWebhookHeaders } from '@/lib/internal-job-secret';
 import { exchangeMicrosoftCode, storeOAuthTokens } from '@/lib/oauth-service';
 import { db } from '@/lib/db';
+import { readOAuthState, clearOAuthNonce, safeReturnPath } from '@/lib/oauth-state';
 
 export const runtime = 'nodejs';
 
@@ -84,14 +85,19 @@ export async function GET(req: NextRequest) {
   // email list every time, especially for an account that was deliberately
   // removed from that list after being connected as a sender only.
   let senderOnly = false;
-  try {
-    const parsed = JSON.parse(Buffer.from(state, 'base64url').toString());
-    spaceKey   = parsed.spaceKey   || spaceKey;
-    returnUrl  = parsed.returnUrl  || returnUrl;
-    mode       = parsed.mode       || mode;
-    department = parsed.department || '';
-    senderOnly = !!parsed.senderOnly;
-  } catch {}
+  // Only a state this server signed, started in this same browser in the
+  // last 30 minutes, is accepted (see oauth-state.ts). It used to be
+  // unsigned JSON: anyone could forge the return URL or the target space.
+  const parsed = readOAuthState(req, state);
+  if (!parsed) {
+    const msg = encodeURIComponent('Sign-in link expired or invalid. Please try again.');
+    return clearOAuthNonce(NextResponse.redirect(`${appUrl}/auth/login?oauth_error=${msg}`));
+  }
+  spaceKey   = String(parsed.spaceKey || spaceKey);
+  returnUrl  = safeReturnPath(parsed.returnUrl, returnUrl);
+  mode       = String(parsed.mode || mode);
+  department = String(parsed.department || '');
+  senderOnly = !!parsed.senderOnly;
 
   const failUrl = `${appUrl}${mode === 'login' ? '/auth/login' : returnUrl}?oauth_error=${encodeURIComponent(error || 'unknown_error')}`;
   if (error || !code) return NextResponse.redirect(failUrl);

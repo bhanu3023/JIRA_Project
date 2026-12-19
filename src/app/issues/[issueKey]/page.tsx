@@ -18,6 +18,13 @@ import PriorityDropdown from '@/components/ui/PriorityDropdown';
 import IssueTypeIcon, { TYPE_META } from '@/components/ui/IssueTypeIcon';
 import { INFRA_ISSUE_TYPES, TICKET_CATEGORIES } from '@/components/issues/CreateIssueModal';
 import { isSanityCategory } from '@/lib/ticket-categories';
+import { sanitizeForDisplay } from '@/lib/kb-sanitize';
+
+// Every stored rich-text value (description, comments, root cause, fix
+// description) is cleaned in the browser right before it is shown, whatever
+// wrote it (the editor, inbound email, Jira import). The server cleans on
+// save too; this is the second layer.
+const TICKET_HTML = { ticket: true } as const;
 import * as XLSX from 'xlsx';
 
 // RichTextEditor's own paste/insertImage upload placeholders use
@@ -116,9 +123,9 @@ function parseCsv(text: string): string[][] {
 
 function stripHtmlToText(html: string): string {
   if (typeof document === 'undefined') return html.replace(/<[^>]*>/g, '');
-  const div = document.createElement('div');
-  div.innerHTML = html;
-  return div.textContent || '';
+  // DOMParser builds an inert document: unlike innerHTML on an element of
+  // the live page, nothing in it loads or runs (no <img onerror>).
+  return new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
 }
 
 // Used by the History tab's "SLA Breached" badge to show how far past the
@@ -170,9 +177,12 @@ function getBreachedByName(activity: any[] | undefined, dept: string | null): st
 const URL_TEST_RE = /https?:\/\/[^\s<>"')\]]+/;
 const URL_REPLACE_RE = /(https?:\/\/[^\s<>"')\]]+)/g;
 function linkifyHtml(html: string): string {
-  if (typeof document === 'undefined' || !html) return html;
+  // Cleaned first: setting innerHTML below, even on a detached element,
+  // would load images and fire handlers like onerror in the raw HTML.
+  const safe = sanitizeForDisplay(html || '', TICKET_HTML);
+  if (typeof document === 'undefined' || !safe) return safe;
   const container = document.createElement('div');
-  container.innerHTML = html;
+  container.innerHTML = safe;
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   const targets: Text[] = [];
   let node: Node | null;
@@ -2509,7 +2519,7 @@ export default function IssueDetailPage() {
                   });
                   // Line breaks to <br>
                   t = t.replace(/\n/g, '<br/>');
-                  return t;
+                  return sanitizeForDisplay(t, TICKET_HTML);
                 })();
                 return (
                 /<[a-z][\s\S]*>/i.test(renderHtml) ? (
@@ -3205,7 +3215,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).rootCause
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).rootCause)
-                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).rootCause }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: sanitizeForDisplay((issue as any).rootCause || '', TICKET_HTML) }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).rootCause}</span>)
                           : <span className="text-gray-400 italic">Click to add root cause…</span>}
                       </button>
@@ -3257,7 +3267,7 @@ export default function IssueDetailPage() {
                         className="w-full text-left text-[13px] text-gray-700 hover:bg-gray-50 rounded px-1 py-0.5 transition-colors min-h-[32px]">
                         {(issue as any).fixDescription
                           ? (/<[a-z][\s\S]*>/i.test((issue as any).fixDescription)
-                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: (issue as any).fixDescription }} />
+                              ? <div className="rich-html-content [&_img]:max-w-full [&_img]:rounded [&_img]:my-1 [&_a]:text-blue-600 [&_a]:underline break-words" dangerouslySetInnerHTML={{ __html: sanitizeForDisplay((issue as any).fixDescription || '', TICKET_HTML) }} />
                               : <span className="whitespace-pre-wrap break-words">{(issue as any).fixDescription}</span>)
                           : <span className="text-gray-400 italic">Click to add fix description…</span>}
                       </button>
@@ -3470,7 +3480,7 @@ export default function IssueDetailPage() {
                             <span className="font-semibold text-gray-700 text-[13px]">System</span>
                             <span className="text-gray-400 text-[11px]">{formatJiraDateTime(c.createdAt)}</span>
                           </div>
-                          <div className="rich-html-content text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: c.body }}
+                          <div className="rich-html-content text-[12.5px] text-gray-600 break-words [&_img]:cursor-pointer" dangerouslySetInnerHTML={{ __html: sanitizeForDisplay(c.body || '', TICKET_HTML) }}
                             onClick={(e) => { const t = e.target as HTMLElement; if (t.tagName === 'IMG') { const src = (t as HTMLImageElement).src; if (src) setLightboxSrc(src); } }} />
                         </div>
                       </div>
