@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { internalWebhookHeaders } from '@/lib/internal-job-secret';
+import { requireAdmin } from '@/lib/admin-auth';
 import { getActivePollers } from '@/lib/email-service';
 import { getOAuthTokens, getValidAccessToken } from '@/lib/oauth-service';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
+  // Debug tool that reads a mailbox with its stored sign-in and returns
+  // message subjects and senders: admins only (was open to anyone).
+  const adminAuth = await requireAdmin(req);
+  if (!adminAuth.ok) return NextResponse.json({ error: adminAuth.error }, { status: adminAuth.status });
   const { searchParams } = new URL(req.url);
   const email = searchParams.get('email') || 'jira.salesops@cloudfuze.com';
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:8080';

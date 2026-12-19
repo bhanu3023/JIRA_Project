@@ -16,6 +16,13 @@ const nextConfig = {
     ignoreDuringBuilds: true,
   },
   productionBrowserSourceMaps: false,
+  // The app never uses next/image. Next 14's image optimizer (/_next/image)
+  // has unfixed remote-code-execution advisories (SVG/AVIF) that are only
+  // patched in Next 15.5+/16, so it is switched off here. The endpoint is
+  // also blocked in src/middleware.ts.
+  images: {
+    unoptimized: true,
+  },
   // OAuth discovery documents for the Claude (MCP) connector. Served from
   // ordinary API routes; Claude looks for them at these fixed /.well-known
   // paths (including the "/api/mcp"-suffixed form for the resource).

@@ -3401,6 +3401,8 @@ export default function IssueDetailPage() {
                               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17L4 12M4 12L9 7M4 12H16C18.2091 12 20 13.7909 20 16V18" /></svg>
                               Reply
                             </button>
+                            {/* Edit/Delete: your own comments, or admins (the server enforces the same). */}
+                            {(comment.author?.id === user?.id || user?.role === 'admin') && (<>
                             <span className="text-gray-300 text-[11px]">·</span>
                             <button
                               onClick={() => { setEditingCommentId(comment.id); setEditingCommentText(comment.body); setEditCommentError(''); }}
@@ -3417,6 +3419,7 @@ export default function IssueDetailPage() {
                               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                               Delete
                             </button>
+                            </>)}
                           </div>
                           {/* Inline reply box -- directly under THIS comment, not the
                               main composer at the top. */}

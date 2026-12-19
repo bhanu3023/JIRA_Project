@@ -22,7 +22,8 @@ export async function GET(_req: NextRequest, { params }: { params: { path?: stri
     const uploadsRoot = nodePath.join(process.cwd(), 'public', 'uploads');
     const safeSegments = (params.path ?? []).map((s) => s.replace(/[^a-zA-Z0-9._-]/g, '_'));
     const filePath = nodePath.resolve(uploadsRoot, ...safeSegments);
-    if (!filePath.startsWith(uploadsRoot)) return new NextResponse(null, { status: 400 });
+    // Separator included, so a sibling folder like "uploads-old" can't match.
+    if (!filePath.startsWith(uploadsRoot + nodePath.sep)) return new NextResponse(null, { status: 400 });
     const fileStat = await stat(filePath).catch(() => null);
     if (!fileStat || !fileStat.isFile()) return new NextResponse(null, { status: 404 });
     const buf = await readFile(filePath);

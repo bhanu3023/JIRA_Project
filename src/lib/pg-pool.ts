@@ -39,7 +39,13 @@ declare global {
   var __pgPool: Pool | undefined;
 }
 
-const DB_URL = process.env.DATABASE_URL || 'postgresql://postgres:neutara123@localhost:5433/neutara_db';
+// No built-in fallback with a password any more (it shipped a real
+// credential in the source). Without DATABASE_URL, log it and point at an
+// address that fails to connect, instead of silently using a known login.
+if (!process.env.DATABASE_URL) {
+  console.error('[DB] DATABASE_URL is not set -- database calls will fail until it is.');
+}
+const DB_URL = process.env.DATABASE_URL || 'postgresql://localhost:5433/database_url_not_set';
 
 function createPool(): Pool {
   return new Pool({

@@ -70,9 +70,21 @@ function escapeStrayAngleBrackets(html: string): string {
   });
 }
 
+// The editor's "Uploading …" chips must never be stored as ticket text.
+const UPLOAD_PLACEHOLDER_RE = [
+  /<span\b[^>]*\bdata-rte-upload=["'][^"']*["'][^>]*>[\s\S]*?<\/span>(?:&nbsp;| )?/gi,
+  /<span\b[^>]*\bid=["']up-[a-z0-9]+["'][^>]*>[\s\S]*?<\/span>(?:&nbsp;| )?/gi,
+  /<span\b[^>]*>\s*Uploading\s+(?:(?:&quot;|")[^<]*?(?:&quot;|")(?:\s*\d{1,3}%)?|pasted image)\s*(?:…|&hellip;|\.\.\.)?\s*<\/span>(?:&nbsp;| )?/gi,
+];
+function stripUploadPlaceholders(html: string): string {
+  let out = html;
+  for (const re of UPLOAD_PLACEHOLDER_RE) out = out.replace(re, '');
+  return out;
+}
+
 export function sanitizeRichText(rawHtml: string | null | undefined): string {
   if (!rawHtml) return '';
-  const html = rawHtml;
+  const html = stripUploadPlaceholders(rawHtml);
   if (!html.trim()) return '';
   const sanitized = sanitizeHtml(escapeStrayAngleBrackets(html), RICH_TEXT_SANITIZE_OPTIONS);
   // If cleaning ate all the real content, keep it as escaped plain text

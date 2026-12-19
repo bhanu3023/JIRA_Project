@@ -5,6 +5,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { internalWebhookHeaders } from '@/lib/internal-job-secret';
+import { isInternalCall, requireUser, canManageAnyEmail } from '@/lib/admin-auth';
 import { pgPool as pool } from '@/lib/pg-pool';
 import { startImapPoller, isPollerActiveForEmail } from '@/lib/email-service';
 import { getOAuthTokens, getValidAccessToken, storeOAuthTokens, type OAuthTokens } from '@/lib/oauth-service';
@@ -31,6 +32,15 @@ async function loadOAuthTokensFromDB(): Promise<void> {
 }
 
 export async function POST(req: NextRequest) {
+  // The server's own startup job (internal secret) or a logged-in email
+  // manager (the queue settings "Restart" button). Was open to anyone.
+  if (!isInternalCall(req)) {
+    const auth = await requireUser(req);
+    if (!auth.ok) return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+    if (!(await canManageAnyEmail(auth.userId, auth.role))) {
+      return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 });
+    }
+  }
   const body = await req.json().catch(() => ({}));
   const targetAddress = body.address ? String(body.address).toLowerCase() : null;
 

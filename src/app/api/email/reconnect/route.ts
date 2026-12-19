@@ -5,13 +5,24 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { internalWebhookHeaders } from '@/lib/internal-job-secret';
+import { isInternalCall, requireUser } from '@/lib/admin-auth';
 import { getAllOAuthEmails, getValidAccessToken, getOAuthTokens, reloadTokensFromDisk } from '@/lib/oauth-service';
 import { startImapPoller, isPollerActiveForEmail } from '@/lib/email-service';
 import { registerEmailAddress } from '@/lib/jira-dev-mock';
 
 export const runtime = 'nodejs';
 
+// Logged-in users (the app calls this from every browser, at most every 30
+// minutes) or the server itself. It used to need no login at all.
+async function denyUnlessUser(req: NextRequest): Promise<NextResponse | null> {
+  if (isInternalCall(req)) return null;
+  const auth = await requireUser(req);
+  return auth.ok ? null : NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+}
+
 export async function POST(req: NextRequest) {
+  const denied = await denyUnlessUser(req);
+  if (denied) return denied;
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:8080';
   const webhookUrl = `${appUrl}/api/email/receive`;
 
@@ -282,7 +293,9 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ ok: true, started, total: emails.length });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = await denyUnlessUser(req);
+  if (denied) return denied;
   const emails = getAllOAuthEmails();
   return NextResponse.json({ oauthEmails: emails });
 }

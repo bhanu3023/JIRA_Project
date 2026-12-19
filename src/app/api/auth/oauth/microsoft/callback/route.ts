@@ -204,7 +204,7 @@ export async function GET(req: NextRequest) {
       console.error(`[OAuthCallback] Failed to start poller for ${result.email}:`, e);
     }
 
-    fetch(`${internalBase}/api/email/reconnect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    fetch(`${internalBase}/api/email/reconnect`, { method: 'POST', headers: internalWebhookHeaders(), body: '{}' }).catch(() => {});
   }
 
   const successUrl = `${appUrl}${returnUrl}${returnUrl.includes('?') ? '&' : '?'}oauth_success=1&oauth_email=${encodeURIComponent(result.email)}&oauth_name=${encodeURIComponent(result.name || '')}`;

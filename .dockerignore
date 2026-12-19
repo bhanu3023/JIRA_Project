@@ -1,0 +1,32 @@
+# Keeps secrets, data dumps and large local folders out of the Docker image.
+# (The Dockerfile does `COPY . .`, so without this every one of these files
+# ended up inside the image layers.)
+#
+# Deliberately NOT excluded: .env.local. `next build` reads the
+# NEXT_PUBLIC_* values from it at build time, and they are baked into the
+# browser bundle. Runtime secrets come from docker-compose's env_file.
+
+# Version control and local build output
+.git
+.gitignore
+node_modules
+.next
+tsconfig.tsbuildinfo
+
+# Secrets and data that must never be in an image
+.env.server
+.env.*.local
+.oauth-tokens.json
+*.sql
+db-backup
+
+# Uploaded files: mounted as volumes at runtime (see docker-compose.yml)
+uploads
+public/uploads
+
+# Not needed to build or run the app
+scripts
+docs
+monitoring
+.claude
+*.bat

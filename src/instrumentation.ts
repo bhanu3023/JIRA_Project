@@ -96,9 +96,10 @@ export async function register() {
 
   async function tryRestartPollers(label: string): Promise<number> {
     try {
+      const { INTERNAL_JOB_SECRET } = await import('@/lib/internal-job-secret');
       const res = await fetch(`${internalUrl}/api/email/restart-pollers`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-internal-job-secret': INTERNAL_JOB_SECRET },
         body: JSON.stringify({}),
       });
       const data = await res.json().catch(() => ({}));

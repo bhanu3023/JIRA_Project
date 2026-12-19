@@ -86,9 +86,23 @@ async function embedImagesAsCid(html: string): Promise<{ html: string; attachmen
     const tmpMatch = urlPath.match(/^\/api\/uploads\/tmp\/([^/]+)\/([^/?#]+)/);
     const attachMatch = urlPath.match(/^\/uploads\/([^?#]+)/);
     let diskPath: string | null = null;
-    if (tmpMatch) diskPath = nodePath.join(process.cwd(), 'uploads', 'tmp', tmpMatch[1], decodeURIComponent(tmpMatch[2]));
-    else if (attachMatch) diskPath = nodePath.join(process.cwd(), 'public', 'uploads', decodeURIComponent(attachMatch[1]));
-    if (!diskPath) continue;
+    let rootDir: string | null = null;
+    try {
+      if (tmpMatch) {
+        rootDir = nodePath.resolve(process.cwd(), 'uploads', 'tmp');
+        diskPath = nodePath.resolve(rootDir, tmpMatch[1], decodeURIComponent(tmpMatch[2]));
+      } else if (attachMatch) {
+        rootDir = nodePath.resolve(process.cwd(), 'public', 'uploads');
+        diskPath = nodePath.resolve(rootDir, decodeURIComponent(attachMatch[1]));
+      }
+    } catch { diskPath = null; } // malformed %-encoding
+    if (!diskPath || !rootDir) continue;
+    // An encoded "../" (e.g. /uploads/..%2F..%2F.env) used to walk out of the
+    // uploads folder and attach any server file -- .env included -- to the
+    // notification email. Only files inside the uploads folder, and only
+    // image types, are ever attached.
+    if (!diskPath.startsWith(rootDir + nodePath.sep)) continue;
+    if (!MIME[(diskPath.split('.').pop() || '').toLowerCase()]) continue;
     try {
       const buf = await readFile(diskPath);
       const ext = (diskPath.split('.').pop() || '').toLowerCase();

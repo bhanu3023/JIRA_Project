@@ -21,6 +21,7 @@ import { handleSavedFiltersApi } from '@/lib/saved-filters-api';
 import { computeSanitySlaInstances, syncSanityForKeys, sanityParentKeyOf, sanityCloseBlockReason, normalizeSanityBugType, getSanityHours, saveSanityHours, sanityBreachVerdict, isSanityCategory, sanityCategorySql } from '@/lib/sanity-sla';
 import { resolveMcpAccessToken, isMcpAllowedRequest, ensureMcpTables } from '@/lib/mcp/store';
 import sanitizeHtml from 'sanitize-html';
+import { canManageSpaceEmail } from '@/lib/admin-auth';
 import { resolveSlaGoal, preserveSpecialGoals } from '@/lib/sla-goal';
 
 // Rich-text HTML (comment bodies, issue descriptions/root cause/fix
@@ -302,6 +303,29 @@ async function canAccessIssue(
   if (!userId) return false;
   if (issue.reporterId === userId || issue.assigneeId === userId) return true;
   return isSpaceMember(issue.spaceId, userId);
+}
+
+// Who may edit or delete a comment: someone who can see the ticket AND is
+// the comment's author, a global admin, or an admin of the ticket's space.
+// Before, any logged-in user could edit or delete any comment by its id.
+async function canModifyComment(
+  comment: { authorId?: string | null; issueId: string },
+  userId: string | null | undefined,
+  isAdmin: boolean
+): Promise<boolean> {
+  if (isAdmin) return true;
+  if (!userId) return false;
+  const issue = await db.issue.findUnique({
+    where: { id: comment.issueId },
+    select: { spaceId: true, reporterId: true, assigneeId: true },
+  });
+  if (!issue || !(await canAccessIssue(issue, userId, false))) return false;
+  if (comment.authorId && comment.authorId === userId) return true;
+  const sm = await pool.query(
+    `SELECT 1 FROM space_members WHERE "spaceId" = $1 AND "userId" = $2 AND role = 'admin' LIMIT 1`,
+    [issue.spaceId, userId]
+  ).catch(() => ({ rows: [] as any[] }));
+  return sm.rows.length > 0;
 }
 
 // pg_trgm powers the fuzzy summary/description matching used by both
@@ -2691,6 +2715,42 @@ async function hashPassword(plain: string): Promise<string> {
   const bcrypt = require('bcryptjs');
   return bcrypt.hash(plain, 10);
 }
+// A profile picture stored as a data URI must be one of these image types.
+// (Microsoft profile photos arrive as image/jpeg; pjpeg is an old alias.)
+const SAFE_AVATAR_RE = /^data:image\/(png|p?jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+// Failed password logins, kept in memory: 10 per email or 30 per IP within
+// 15 minutes locks further attempts until the window passes. Before there
+// was no limit, so passwords could be guessed as fast as requests could go.
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const _loginFails = new Map<string, number[]>();
+function recentFails(key: string): number[] {
+  const now = Date.now();
+  const list = (_loginFails.get(key) || []).filter(t => now - t < LOGIN_WINDOW_MS);
+  if (list.length) _loginFails.set(key, list); else _loginFails.delete(key);
+  return list;
+}
+// '0.0.0.0' is the fallback when no client IP header arrived; counting it
+// would make every such request share one lockout.
+function ipKey(ip: string | null | undefined): string | null {
+  return ip && ip !== '0.0.0.0' ? `i:${ip}` : null;
+}
+function loginLocked(email: string, ip: string | null | undefined): boolean {
+  const ik = ipKey(ip);
+  return recentFails(`e:${email}`).length >= 10 || (!!ik && recentFails(ik).length >= 30);
+}
+function recordLoginFailure(email: string, ip: string | null | undefined): void {
+  const now = Date.now();
+  for (const key of [`e:${email}`, ipKey(ip)]) {
+    if (!key) continue;
+    _loginFails.set(key, [...recentFails(key), now]);
+  }
+  if (_loginFails.size > 50_000) _loginFails.clear(); // memory bound
+}
+function clearLoginFailures(email: string): void {
+  _loginFails.delete(`e:${email}`);
+}
+
 // The schema's column default and the old invite fallback. Every account
 // created without a real password got one of these, and the same values
 // are in the repo for anyone to read, so they never log anyone in: those
@@ -7634,10 +7694,15 @@ async function _handleJiraPgApi(
     const body = await readJson(req);
     const email = String(body.email || '').toLowerCase().trim();
     const password = String(body.password || '');
+    if (loginLocked(email, clientIp)) {
+      return json({ error: 'Too many failed sign-in attempts. Try again in 15 minutes.' }, 429);
+    }
     const user = await db.user.findUnique({ where: { email } });
     if (!user || !user.password || !(await verifyPassword(password, user.password, user.id))) {
+      recordLoginFailure(email, clientIp);
       return json({ error: 'Invalid email or password' }, 401);
     }
+    clearLoginFailures(email);
     // status is a raw column (not in the Prisma schema) distinguishing a
     // fresh invite that's never logged in yet ('invited') from an account an
     // admin explicitly disabled later ('inactive') -- both share isActive=
@@ -7712,7 +7777,8 @@ async function _handleJiraPgApi(
       const uploadsRoot = nodePath.join(process.cwd(), 'uploads');
       const safeSegments = segments.slice(1).map((s) => s.replace(/[^a-zA-Z0-9._-]/g, '_'));
       const filePath = nodePath.resolve(uploadsRoot, ...safeSegments);
-      if (!filePath.startsWith(uploadsRoot)) return new NextResponse(null, { status: 400 });
+      // Separator included, so a sibling folder like "uploads-old" can't match.
+      if (!filePath.startsWith(uploadsRoot + nodePath.sep)) return new NextResponse(null, { status: 400 });
       const fileStat = await stat(filePath).catch(() => null);
       if (!fileStat || !fileStat.isFile()) return new NextResponse(null, { status: 404 });
       const buf = await readFile(filePath);
@@ -7735,26 +7801,13 @@ async function _handleJiraPgApi(
     }
   }
 
+  // Self-registration is off. It let anyone on the internet create an
+  // active account (even with an empty password), which turned every
+  // "logged-in users only" check into "anyone". Accounts are created by
+  // admins (Settings > Users > Invite) and people sign in with Microsoft;
+  // the login page never linked here.
   if (path === 'auth/register' && method === 'POST') {
-    const body = await readJson(req);
-    const email = String(body.email || '').toLowerCase().trim();
-    const existing = await db.user.findUnique({ where: { email } });
-    if (existing) return json({ error: 'Email already registered' }, 400);
-    const user = await db.user.create({
-      data: {
-        id: rid(),
-        email,
-        firstName: String(body.firstName || 'User'),
-        lastName: String(body.lastName || ''),
-        password: await hashPassword(String(body.password || '')),
-        role: 'developer',
-        isActive: true,
-      },
-    });
-    const registerToken = encodeToken(user.id, clientIp, clientUA);
-    const registerRes = json({ token: registerToken, user: formatUser(user) });
-    setSessionCookie(registerRes, registerToken);
-    return registerRes;
+    return json({ error: 'Self-registration is disabled. Ask an admin to invite you.' }, 403);
   }
 
   if (path === 'auth/me' && method === 'GET') {
@@ -7832,7 +7885,8 @@ async function _handleJiraPgApi(
   const isPublicPath =
     path.startsWith('auth/') ||
     path === 'email/receive' ||
-    path.startsWith('email-logs/') ||
+    // email-logs/ used to be listed here too, so any space's email log was
+    // readable with no login. Only the space settings page reads it.
     path === 'stats' ||
     // Avatar bytes served through the proxy in avatarRef() above — must stay
     // reachable via a plain <img src>, which never sends an Authorization
@@ -7860,6 +7914,13 @@ async function _handleJiraPgApi(
 
   // Load current user for role checks (cached 60s to avoid a DB round-trip on every request)
   const currentUser = userId ? await getCachedUser(userId) : null;
+  // A deactivated user's existing session or API token used to keep
+  // working (up to 30 days for a session, forever for a token). Sessions
+  // only exist after a login, which activates the account, so an inactive
+  // user with a session is a deactivated one.
+  if (userId && currentUser && currentUser.isActive === false && !isPublicPath) {
+    return json({ error: 'Unauthorized' }, 401);
+  }
   const isAdmin = currentUser?.role === 'admin' || isInternalJob;
 
   // KB Articles (kb/...) live in their own module -- see kb-api.ts.
@@ -7903,13 +7964,19 @@ async function _handleJiraPgApi(
       const u = await db.user.findUnique({ where: { id: userAvatarMatch[1] }, select: { avatarUrl: true } });
       const dataUri = u?.avatarUrl;
       if (!dataUri || !dataUri.startsWith('data:')) return new NextResponse(null, { status: 404 });
-      const match = dataUri.match(/^data:([^;]+);base64,(.+)$/);
+      // Images only (see SAFE_AVATAR_RE): anything else stored here before
+      // that check existed is refused instead of served as a page.
+      const match = dataUri.match(SAFE_AVATAR_RE);
       if (!match) return new NextResponse(null, { status: 404 });
-      const [, contentType, base64Data] = match;
+      const kind = match[1].toLowerCase();
+      const contentType = /jpe?g$/.test(kind) ? 'image/jpeg' : `image/${kind}`;
+      const base64Data = dataUri.slice(dataUri.indexOf(',') + 1);
       return new NextResponse(Buffer.from(base64Data, 'base64'), {
         headers: {
           'Content-Type': contentType,
           'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
         },
       });
     } catch {
@@ -7996,11 +8063,26 @@ async function _handleJiraPgApi(
         `UPDATE users SET status=$1 WHERE id=$2`,
         [Boolean(body.isActive) ? 'active' : 'inactive', id]
       ).catch(() => {});
+      if (!body.isActive) {
+        // Sign them out everywhere right away, and drop the cached row so
+        // the access check sees the change now rather than within 60s.
+        pool.query(`UPDATE user_sessions SET is_revoked = TRUE WHERE user_id = $1`, [id]).catch(() => {});
+      }
+      _userCache.delete(id);
     }
     if (body.firstName !== undefined) data.firstName = String(body.firstName);
     if (body.lastName !== undefined) data.lastName = String(body.lastName);
     if (body.displayName !== undefined) data.displayName = String(body.displayName);
-    if (body.avatarUrl !== undefined) data.avatarUrl = body.avatarUrl ? String(body.avatarUrl) : null;
+    if (body.avatarUrl !== undefined) {
+      // Only a real image: a data:image/... URI (an uploaded photo) or an
+      // https link. A data:text/html "avatar" used to be served back from
+      // this site as a web page, running whatever script it contained.
+      const av = body.avatarUrl ? String(body.avatarUrl) : null;
+      if (av && !SAFE_AVATAR_RE.test(av) && !/^https:\/\//i.test(av)) {
+        return json({ error: 'Profile picture must be a PNG, JPEG, GIF or WebP image.' }, 400);
+      }
+      data.avatarUrl = av;
+    }
     if (body.password !== undefined) data.password = await hashPassword(String(body.password));
     // Managers = who approve this user's KB articles (any one of them can).
     // Admin-only; raw column.
@@ -16236,6 +16318,10 @@ async function _handleJiraPgApi(
       // change -- fetch the prior body first so history has an old value to
       // show, not just "something changed."
       const before = await db.comment.findUnique({ where: { id: commentId } });
+      if (!before) return json({ error: 'Not found' }, 404);
+      if (!(await canModifyComment(before, userId, isAdmin))) {
+        return json({ error: 'You can only edit your own comments.' }, 403);
+      }
       const updated = await db.comment.update({
         where: { id: commentId },
         data: { body: sanitizeRichText(String(body.body || '')), updatedAt: new Date() },
@@ -16296,6 +16382,10 @@ async function _handleJiraPgApi(
       // Same gap as edit above -- a deleted comment left no trace it had
       // ever existed. Fetch it first so history can record what was removed.
       const before = await db.comment.findUnique({ where: { id: commentId } });
+      if (!before) return json({ error: 'Not found' }, 404);
+      if (!(await canModifyComment(before, userId, isAdmin))) {
+        return json({ error: 'You can only delete your own comments.' }, 403);
+      }
       await db.comment.delete({ where: { id: commentId } });
       if (before) {
         try {
@@ -16330,6 +16420,18 @@ async function _handleJiraPgApi(
       space: { select: { key: true, name: true } },
     };
 
+    // Same rule as canAccessIssue: non-admins only get tickets in spaces
+    // they belong to, or that they reported or are assigned to. Search used
+    // to return every space's tickets (descriptions included) to anyone.
+    const accessWhere: any = isAdmin ? {} : {
+      OR: [
+        { space: { members: { some: { userId: userId! } } } },
+        { reporterId: userId! },
+        { assigneeId: userId! },
+      ],
+    };
+    const scoped = (where: any) => (isAdmin ? where : { AND: [where, accessWhere] });
+
     // Every ticket's user-facing key is "CF-<number>" -- typing just the bare
     // number (no "CF-" prefix) is a completely ordinary way to look one up,
     // but cf_key never literally equals a bare number, so without this it
@@ -16341,13 +16443,13 @@ async function _handleJiraPgApi(
 
     // Step 1: fetch exact + startsWith matches for CF key first (guaranteed to be in results)
     const exactMatches = await db.issue.findMany({
-      where: {
+      where: scoped({
         OR: [
           { cf_key: { equals: q, mode: 'insensitive' } },
           { key: { equals: q, mode: 'insensitive' } },
           ...(isNumericQuery ? [{ cf_key: { equals: `CF-${q}`, mode: 'insensitive' as const } }] : []),
         ],
-      },
+      }),
       include: includeFields,
       take: 5,
     });
@@ -16364,7 +16466,7 @@ async function _handleJiraPgApi(
     if (exactMatches.length > 0) {
       const matchedKeys = exactMatches.map((i) => i.key);
       const [subtasks, linksOut, linksIn] = await Promise.all([
-        db.issue.findMany({ where: { parentKey: { in: matchedKeys } }, include: includeFields }),
+        db.issue.findMany({ where: scoped({ parentKey: { in: matchedKeys } }), include: includeFields }),
         db.issueLink.findMany({ where: { sourceKey: { in: matchedKeys } } }),
         db.issueLink.findMany({ where: { targetKey: { in: matchedKeys } } }),
       ]);
@@ -16373,7 +16475,7 @@ async function _handleJiraPgApi(
       for (const l of linksIn) linkedKeys.add(l.sourceKey);
       for (const k of matchedKeys) linkedKeys.delete(k);
       const linkedIssues = linkedKeys.size
-        ? await db.issue.findMany({ where: { key: { in: Array.from(linkedKeys) } }, include: includeFields })
+        ? await db.issue.findMany({ where: scoped({ key: { in: Array.from(linkedKeys) } }), include: includeFields })
         : [];
       const seenIds = new Set<string>();
       const combined: any[] = [];
@@ -16394,12 +16496,12 @@ async function _handleJiraPgApi(
     }
 
     const startsWithMatches = await db.issue.findMany({
-      where: {
+      where: scoped({
         OR: [
           { cf_key: { startsWith: q, mode: 'insensitive' } },
           { key: { startsWith: q, mode: 'insensitive' } },
         ],
-      },
+      }),
       include: includeFields,
       take: 20,
       orderBy: { updatedAt: 'desc' },
@@ -16408,7 +16510,7 @@ async function _handleJiraPgApi(
     // Step 2: fill remaining slots with general contains results
     const exactIds = new Set([...exactMatches, ...startsWithMatches].map((i: any) => i.id));
     const containsMatches = await db.issue.findMany({
-      where: {
+      where: scoped({
         id: { notIn: Array.from(exactIds) as string[] },
         OR: [
           { summary: { contains: q, mode: 'insensitive' } },
@@ -16416,7 +16518,7 @@ async function _handleJiraPgApi(
           { cf_key: { contains: q, mode: 'insensitive' } },
           { description: { contains: q, mode: 'insensitive' } },
         ],
-      },
+      }),
       include: includeFields,
       take: 30,
       orderBy: { updatedAt: 'desc' },
@@ -20846,6 +20948,10 @@ async function _handleJiraPgApi(
 
       if (method === 'POST') {
         const body = await readJson(req);
+        // Space/queue admins, leads and global admins only (was: anyone).
+        if (!isAdmin && !(await canManageSpaceEmail(userId!, currentUser?.role || '', spKey, body.dept_name ? String(body.dept_name) : null))) {
+          return json({ error: 'Only space or queue admins can change SLA rules.' }, 403);
+        }
         const id = rid();
         const result = await pool.query(
           `INSERT INTO sla_definitions (id, "spaceId", name, status, "startCondition", "pauseStatuses", "stopCondition", goals, dept_name, "createdAt", "updatedAt")
@@ -20873,6 +20979,20 @@ async function _handleJiraPgApi(
   if (slaItemMatch) {
     const slaId = slaItemMatch[2];
     try {
+      // The SLA must belong to the space in the URL, and the caller must
+      // manage that space/queue (was: anyone could change or delete any
+      // space's SLA rules by id).
+      if (method === 'PATCH' || method === 'DELETE') {
+        const spKey = slaItemMatch[1].toUpperCase();
+        const owned = await pool.query(
+          `SELECT d.dept_name FROM sla_definitions d JOIN spaces s ON s.id = d."spaceId" WHERE d.id = $1 AND UPPER(s.key) = $2`,
+          [slaId, spKey]
+        );
+        if (!owned.rows[0]) return json({ error: 'Not found' }, 404);
+        if (!isAdmin && !(await canManageSpaceEmail(userId!, currentUser?.role || '', spKey, owned.rows[0].dept_name || null))) {
+          return json({ error: 'Only space or queue admins can change SLA rules.' }, 403);
+        }
+      }
       if (method === 'PATCH') {
         const body = await readJson(req);
         const sets: string[] = ['"updatedAt"=NOW()'];
@@ -20912,6 +21032,12 @@ async function _handleJiraPgApi(
   }
 
   // Ã¢â€â‚¬Ã¢â€â‚¬ Connectors Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+  // Connectors send ticket events to outside URLs and their settings can
+  // hold webhook secrets: admins only (every route below was open to any
+  // logged-in user). Nothing in the UI calls these today.
+  if ((path === 'connectors' || path.startsWith('connectors/')) && !isAdmin) {
+    return json({ error: 'Admin only' }, 403);
+  }
   if (path === 'connectors' && method === 'GET') {
     const rows = await listConnectors();
     return json(rows);
@@ -21085,6 +21211,10 @@ async function _handleJiraPgApi(
 
     if (method === 'POST') {
       const body = await req.json().catch(() => ({}));
+      // Space/queue admins, leads and global admins only (was: anyone).
+      if (!isAdmin && !(await canManageSpaceEmail(userId!, currentUser?.role || '', sk, body.department || null))) {
+        return json({ error: 'Only space or queue admins can manage email addresses.' }, 403);
+      }
       const addr = (body.address || '').toLowerCase().trim();
       if (!addr) return json({ error: 'address required' }, 400);
       const res = await pool.query(
@@ -21103,8 +21233,22 @@ async function _handleJiraPgApi(
     const sk = emailAddrItem[1].toUpperCase();
     const id = emailAddrItem[2];
 
+    // The row must belong to the space in the URL, and the caller must
+    // manage email for that space/queue (was: anyone, any space's row).
+    if (method === 'PATCH' || method === 'DELETE') {
+      const owned = await pool.query(`SELECT department FROM email_configs WHERE id=$1 AND UPPER(space_key)=$2`, [id, sk]);
+      if (!owned.rows[0]) return json({ error: 'Not found' }, 404);
+      if (!isAdmin && !(await canManageSpaceEmail(userId!, currentUser?.role || '', sk, owned.rows[0].department || null))) {
+        return json({ error: 'Only space or queue admins can manage email addresses.' }, 403);
+      }
+    }
+
     if (method === 'PATCH') {
       const body = await req.json().catch(() => ({}));
+      if ('department' in body && body.department && !isAdmin
+        && !(await canManageSpaceEmail(userId!, currentUser?.role || '', sk, body.department))) {
+        return json({ error: 'You can only move an address to a queue you manage.' }, 403);
+      }
       const updates: string[] = [];
       const params: any[] = [];
       if ('department' in body)  { params.push(body.department ?? null); updates.push(`department=$${params.length}`); }

@@ -9,6 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const runtime = 'nodejs';
 // Allow up to 5 minutes for large syncs
@@ -42,6 +43,10 @@ const DEFAULT_FIELD_MAP: Record<string, string> = {
 };
 
 export async function POST(req: NextRequest) {
+  // Admins only. With no login check, anyone could make this server fetch a
+  // URL of their choice and read the error text back.
+  const adminAuth = await requireAdmin(req);
+  if (!adminAuth.ok) return NextResponse.json({ ok: false, error: adminAuth.error }, { status: adminAuth.status });
   try {
     const { jiraUrl, email, apiToken, jiraProject, spaceKey, fieldMap } = await req.json();
 
