@@ -63,6 +63,17 @@ function visibleContentOf(html: string): string {
   return `${text}\u0000${media}`;
 }
 
+// Custom fields whose value lives in a native issue column instead of
+// custom_field_values (used by both the pinned and unpinned field lists).
+const NATIVE_FIELD_MAP: Record<string, string> = {
+  'Customer Name': 'customerName',
+  'Client Name':   'clientName',
+  'Work Type':     'workType',
+  'Product Type':  'productType',
+  'Combination':   'combination',
+  'Project Manager': 'projectManager',
+};
+
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const XLS_MIME  = 'application/vnd.ms-excel';
 import {
@@ -4099,6 +4110,12 @@ export default function IssueDetailPage() {
               const isSelectType = (ft: string) => ft === 'select-single' || ft === 'radio' || ft === 'Select List (single choice)' || ft === 'Select List (multiple choices)' || ft === 'select-multi' || ft === 'Checkboxes' || ft === 'Radio Buttons';
               const isUserType = (ft: string) => ft === 'User' || ft === 'user';
               const isSelect = isSelectType(effectiveType);
+              // Same value lookup as the unpinned custom-field list below.
+              // These were missing here, so pinning any non-SLA custom field
+              // threw "currentVal is not defined" and crashed the ticket page.
+              const nativeKey = NATIVE_FIELD_MAP[cf.name];
+              const nativeVal = nativeKey ? ((issue as any)[nativeKey] || '') : '';
+              const currentVal = customFieldValues[cf.id] || nativeVal || '';
               return (
               <PropRow key={`pinned_cf_${cf.id}`} label={cf.name} pinned onPin={() => togglePin(`cf_${cf.id}`)}>
                 {editingCustomField === cf.id ? (
@@ -4581,16 +4598,6 @@ export default function IssueDetailPage() {
               const isMultiType = (ft: string) =>
                 ft === 'select-multi' || ft === 'Select List (multiple choices)' || ft === 'Checkboxes';
               const isUserType = (ft: string) => ft === 'User' || ft === 'user';
-
-              // Map custom field names to native issue columns
-              const NATIVE_FIELD_MAP: Record<string, string> = {
-                'Customer Name': 'customerName',
-                'Client Name':   'clientName',
-                'Work Type':     'workType',
-                'Product Type':  'productType',
-                'Combination':   'combination',
-                'Project Manager': 'projectManager',
-              };
 
               // Skip fields already rendered in the l1bFields section above (native columns)
               const ALREADY_SHOWN = new Set(Object.keys(NATIVE_FIELD_MAP));
@@ -5859,14 +5866,17 @@ function DepartmentField({ issueKey, currentDepartment, spaceKey, spaceId, curre
       const res = await fetch(`/api/issues/${issueKey}/department`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
-        body: JSON.stringify({ department: dept.name, fromDept: currentDepartment || (issue as any).current_department || '' }),
+        // (`issue` and `firstBoard` used to be referenced here too, but
+        // neither exists in this component -- a move from a ticket with no
+        // current department threw before the request was even sent.)
+        body: JSON.stringify({ department: dept.name, fromDept: currentDepartment || '' }),
       });
       if (res.ok) {
         const data = await res.json();
-        const fromDeptVal = currentDepartment || (issue as any).current_department || '';
+        const fromDeptVal = currentDepartment || '';
         setDeptToast({
           dept: dept.name,
-          board: data.sameBoard ? (data.boardKey || spaceKey) : (data.targetBoardKey || firstBoard || dept.name),
+          board: data.sameBoard ? (data.boardKey || spaceKey) : (data.targetBoardKey || dept.name),
           newKey: data.sameBoard ? '' : (data.newKey || ''),
           assignee: data.sameBoard
             ? (data.assigneeName ? `${data.assigneeName} (Round Robin)` : 'Unassigned — waiting for agent')

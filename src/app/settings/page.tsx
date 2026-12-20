@@ -3463,6 +3463,18 @@ function SettingsContent() {
 
 // ── API Tokens View ───────────────────────────────────────────────────────────
 function NotificationPrefsView({ navigate }: { navigate: (v: any) => void }) {
+  // Same page frame as the main settings view's SubPage. That one lives
+  // inside SettingsPage, out of reach here, so this view threw
+  // "SubPage is not defined" and Notification Settings never opened.
+  const SubPage = ({ title, children }: { title: string; children: React.ReactNode }) => (
+    <div className="max-w-[900px] mx-auto px-6 py-6">
+      <button onClick={() => navigate('main')} className="flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-700 mb-5">
+        <ArrowLeft size={14} /> Back to settings
+      </button>
+      <h1 className="text-xl font-semibold text-gray-900 mb-6">{title}</h1>
+      {children}
+    </div>
+  );
   const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
