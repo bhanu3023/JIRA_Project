@@ -305,6 +305,15 @@ async function canAccessIssue(
   return isSpaceMember(issue.spaceId, userId);
 }
 
+// canAccessIssue for a ticket known only by its internal key.
+async function canAccessIssueKey(key: string, userId: string | null | undefined, isAdmin: boolean): Promise<boolean> {
+  if (isAdmin) return true;
+  const row = await pool.query(
+    `SELECT "spaceId", "reporterId", "assigneeId" FROM issues WHERE key = $1 LIMIT 1`, [key]
+  ).catch(() => ({ rows: [] as any[] }));
+  return !!row.rows[0] && canAccessIssue(row.rows[0], userId, false);
+}
+
 // Who may edit or delete a comment: someone who can see the ticket AND is
 // the comment's author, a global admin, or an admin of the ticket's space.
 // Before, any logged-in user could edit or delete any comment by its id.
@@ -2757,6 +2766,9 @@ function clearLoginFailures(email: string): void {
 // users sign in with Microsoft (which the invite email tells them to do).
 const DEFAULT_PASSWORDS = new Set(['changeme123', 'changeme']);
 
+// A bcrypt hash of a random string nobody knows (cost 10, same as real
+// hashes); compared against when the email has no account. See login.
+const LOGIN_TIMING_DUMMY_HASH: string = require('bcryptjs').hashSync(require('crypto').randomBytes(16).toString('hex'), 10);
 async function verifyPassword(plain: string, stored: string, userId?: string): Promise<boolean> {
   if (!stored) return false;
   if (DEFAULT_PASSWORDS.has(plain)) return false;
@@ -7698,6 +7710,11 @@ async function _handleJiraPgApi(
       return json({ error: 'Too many failed sign-in attempts. Try again in 15 minutes.' }, 429);
     }
     const user = await db.user.findUnique({ where: { email } });
+    if (!user || !user.password) {
+      // Spend the same time as a real password check, so the response time
+      // doesn't reveal which email addresses have accounts.
+      await require('bcryptjs').compare(String(password || ''), LOGIN_TIMING_DUMMY_HASH).catch(() => false);
+    }
     if (!user || !user.password || !(await verifyPassword(password, user.password, user.id))) {
       recordLoginFailure(email, clientIp);
       return json({ error: 'Invalid email or password' }, 401);
@@ -15709,6 +15726,10 @@ async function _handleJiraPgApi(
     if (!sourceExists.rows[0]) return json({ error: `Issue ${issueLinksPost[1]} not found` }, 404);
     if (!targetExists.rows[0]) return json({ error: `Issue ${body.targetKey} not found` }, 404);
     if (sourceKey === targetKey) return json({ error: 'An issue cannot be linked to itself' }, 400);
+    // You can only link tickets you can see, on both ends (was unchecked).
+    if (!(await canAccessIssueKey(sourceKey, userId, isAdmin)) || !(await canAccessIssueKey(targetKey, userId, isAdmin))) {
+      return json({ error: 'Not found' }, 404);
+    }
 
     // Upsert so duplicate calls are safe
     const link = await db.issueLink.upsert({
@@ -15740,6 +15761,12 @@ async function _handleJiraPgApi(
     const id = issueLinkDel[1];
     try {
       const linkBefore = await db.issueLink.findUnique({ where: { id } });
+      // Only someone who can see the ticket on either end may remove it.
+      if (linkBefore && !isAdmin
+        && !(await canAccessIssueKey(linkBefore.sourceKey, userId, false))
+        && !(await canAccessIssueKey(linkBefore.targetKey, userId, false))) {
+        return json({ error: 'Not found' }, 404);
+      }
       await db.issueLink.delete({ where: { id } });
       if (linkBefore) {
         try {
@@ -16282,8 +16309,16 @@ async function _handleJiraPgApi(
     const body = await readJson(req);
     const emoji = String(body.emoji || '').trim();
     if (!emoji) return json({ error: 'emoji required' }, 400);
+    // An emoji is a few characters; anything else (long text, "__proto__")
+    // isn't a reaction.
+    if (emoji.length > 16 || emoji === '__proto__' || emoji === 'constructor' || emoji === 'prototype') {
+      return json({ error: 'Invalid reaction' }, 400);
+    }
     const row = await pool.query(`SELECT reactions, "authorId", "issueId", body FROM comments WHERE id=$1`, [commentId]);
     if (!row.rows[0]) return json({ error: 'Comment not found' }, 404);
+    // Only on tickets the caller can see (was unchecked).
+    const reactIssue = await db.issue.findUnique({ where: { id: row.rows[0].issueId }, select: { spaceId: true, reporterId: true, assigneeId: true } });
+    if (!reactIssue || !(await canAccessIssue(reactIssue, userId, isAdmin))) return json({ error: 'Comment not found' }, 404);
     const reactions: Record<string, string[]> = row.rows[0].reactions || {};
     const existing: string[] = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
     const wasAdded = !existing.includes(userId);
@@ -16677,14 +16712,21 @@ async function _handleJiraPgApi(
       : {};
 
     // Step 1: get all distinct assigneeIds from issues matching filters (no user-table limit)
+    // Values go in as bound parameters ($1, $2, ...). The space key used to
+    // be pasted into the SQL text with quotes doubled by hand.
+    const groupParams: any[] = [];
+    const bind = (v: any) => { groupParams.push(v); return `$${groupParams.length}`; };
+    const spaceJoin = spaceKey ? `JOIN spaces s ON s.id = i."spaceId" AND LOWER(s.key) = LOWER(${bind(spaceKey)})` : '';
+    const fromClause = dateFrom ? `AND i."createdAt" >= ${bind(new Date(dateFrom))}` : '';
+    const toClause = dateTo ? `AND i."createdAt" <= ${bind(new Date(new Date(dateTo).setHours(23, 59, 59, 999)))}` : '';
     const issueGroups = await (db as any).$queryRawUnsafe(`
       SELECT DISTINCT i."assigneeId"
       FROM issues i
-      ${spaceKey ? `JOIN spaces s ON s.id = i."spaceId" AND LOWER(s.key) = LOWER('${spaceKey.replace(/'/g, "''")}')` : ''}
+      ${spaceJoin}
       WHERE i."assigneeId" IS NOT NULL
-      ${dateFrom ? `AND i."createdAt" >= '${new Date(dateFrom).toISOString()}'` : ''}
-      ${dateTo   ? `AND i."createdAt" <= '${new Date(new Date(dateTo).setHours(23,59,59,999)).toISOString()}'` : ''}
-    `);
+      ${fromClause}
+      ${toClause}
+    `, ...groupParams);
 
     const assigneeIds: string[] = (issueGroups as any[]).map((r: any) => r.assigneeId).filter(Boolean);
     if (assigneeIds.length === 0) return json([]);
@@ -19123,6 +19165,14 @@ async function _handleJiraPgApi(
       params.push(deptFilter);
       deptClause = `AND LOWER(w.dept) = LOWER($${params.length})`;
     }
+    // Looking at someone else's list: only tickets the caller can access
+    // themselves (same rule as canAccessIssue). It used to show summaries
+    // from spaces the caller isn't in.
+    if (!isAdmin && targetUserId !== userId) {
+      params.push(userId);
+      const me = `$${params.length}`;
+      deptClause += ` AND (i."spaceId" IN (SELECT "spaceId" FROM space_members WHERE "userId" = ${me}) OR i."reporterId" = ${me} OR i."assigneeId" = ${me})`;
+    }
     const rows = await pool.query(
       `SELECT w.issue_id, w.dept, w.reason, w.worked_at,
               i.key, i.cf_key, i.summary, i.type, i.priority, i."statusId",
@@ -19994,6 +20044,8 @@ async function _handleJiraPgApi(
   if (watchMatch && method === 'POST') {
     let key = await resolveCfKey(watchMatch[1].toUpperCase());
     if (!userId) return json({ error: 'Unauthorized' }, 401);
+    // Watching sends you that ticket's updates: only tickets you can see.
+    if (!(await canAccessIssueKey(key, userId, isAdmin))) return json({ error: 'Not found' }, 404);
     await (db as any).issueWatch.upsert({
       where: { issueKey_userId: { issueKey: key, userId } },
       create: { issueKey: key, userId },
@@ -20050,6 +20102,9 @@ async function _handleJiraPgApi(
   // Ã¢â€â‚¬Ã¢â€â‚¬ Due Date Reminder Check (manual trigger) Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
   // POST /due-date-check  Ã¢â‚¬â€ check overdue/due-today issues and create notifications
   if (path === 'due-date-check' && method === 'POST') {
+    // Manual trigger for a background job: admins only (nothing in the app
+    // calls it; it was open to any user).
+    if (!isAdmin) return json({ error: 'Admin only' }, 403);
     const now = new Date();
     const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1);
     const overdue = await db.issue.findMany({
@@ -20101,6 +20156,8 @@ async function _handleJiraPgApi(
   // Ã¢â€â‚¬Ã¢â€â‚¬ SLA Breach Warning Check Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
   // POST /monitor-agent Ã¢â‚¬â€ combined: SLA breach warnings + duplicate scan on recent tickets
   if (path === 'monitor-agent' && method === 'POST') {
+    // Same as due-date-check: a background job's manual trigger, admins only.
+    if (!isAdmin) return json({ error: 'Admin only' }, 403);
     return json(await runMonitorAgentScan());
   }
   // GET /app-settings Ã¢â‚¬â€ return all key/value app settings
@@ -20760,6 +20817,11 @@ async function _handleJiraPgApi(
     const body = await readJson(req);
     const newName = String(body.newName || '').trim();
     if (!newName) return json({ error: 'newName is required' }, 400);
+    // Queue names are used as keys in JSON maps (dept_statuses etc.);
+    // these three would break those maps instead of naming a queue.
+    if (['__proto__', 'constructor', 'prototype'].includes(newName.toLowerCase())) {
+      return json({ error: 'That name is reserved. Please choose another.' }, 400);
+    }
 
     const row = await pool.query(`SELECT queues FROM custom_queues WHERE space_key = $1`, [spaceKey]);
     const allQueues: any[] = row.rows[0]?.queues || [];

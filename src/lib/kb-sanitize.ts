@@ -58,6 +58,16 @@ function cleanNode(node: Element, opts: DisplayOptions) {
           (name !== 'style' || !/url\s*\(|expression\s*\(|javascript:/i.test(attr.value)));
       if (!keep) child.removeAttribute(attr.name);
     }
+    // Stored HTML must stay inside its own box: fixed/absolute/sticky
+    // positioning (and z-index) would let a ticket or article lay a fake
+    // overlay, e.g. a "sign in again" panel, over the rest of the page.
+    const st = (child as HTMLElement).style;
+    if (st && child.hasAttribute('style')) {
+      const pos = st.getPropertyValue('position').trim().toLowerCase();
+      if (pos && pos !== 'static' && pos !== 'relative') st.removeProperty('position');
+      st.removeProperty('z-index');
+      if (!child.getAttribute('style')?.trim()) child.removeAttribute('style');
+    }
     if (tag === 'a') {
       if (!opts.ticket || child.getAttribute('target') === '_blank') {
         child.setAttribute('target', '_blank');

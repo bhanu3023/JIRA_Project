@@ -525,6 +525,35 @@ function mergeLinksIntoPlainText(plain: string, html: string): string {
  *  - Quoted reply blocks (--- Original Message ---)
  *  - Outlook reading-pane junk (x_ classes, divRplyFwdMsg etc.)
  */
+
+// Removes Outlook preview/reply <div>s: from the opening tag to the next
+// </div>, repeated until none are left (same result as the old regexes).
+// The old patterns had overlapping [^>]* / [^"]* parts, so a crafted email
+// could make them run for minutes and stall the email poller; this scans
+// each opening tag once instead.
+const OUTLOOK_DIV_ATTR = /\s(?:class="[^"]*(?:x_|ReadMsgBody|ExternalClass|OutlookMessageHeader)|id="[^"]*(?:divRplyFwdMsg|Signature|appendonsend))/i;
+function stripOutlookPreviewDivs(input: string): string {
+  let h = input;
+  for (let pass = 0; pass < 50; pass++) {
+    const lower = h.toLowerCase();
+    const openTag = /<div\b[^>]*>/gi;
+    let out = '';
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = openTag.exec(h))) {
+      if (!OUTLOOK_DIV_ATTR.test(m[0])) continue;
+      const end = lower.indexOf('</div>', openTag.lastIndex);
+      if (end === -1) continue;
+      out += h.slice(last, m.index);
+      last = end + 6;
+      openTag.lastIndex = last;
+    }
+    if (last === 0) return h;
+    h = out + h.slice(last);
+  }
+  return h;
+}
+
 export function sanitizeEmailHtml(html: string): string {
   if (!html) return '';
 
@@ -576,12 +605,7 @@ export function sanitizeEmailHtml(html: string): string {
 
   // 6. Strip Outlook reading-pane preview divs (x_ classes, divRplyFwdMsg, etc.)
   //    Use iterative replacement to handle deeply nested structures
-  let prev = '';
-  while (prev !== h) {
-    prev = h;
-    h = h.replace(/<div[^>]*class="[^"]*(?:x_|ReadMsgBody|ExternalClass|OutlookMessageHeader)[^"]*"[^>]*>[\s\S]*?<\/div>/gi, '');
-    h = h.replace(/<div[^>]*id="[^"]*(?:divRplyFwdMsg|Signature|appendonsend)[^"]*"[^>]*>[\s\S]*?<\/div>/gi, '');
-  }
+  h = stripOutlookPreviewDivs(h);
 
   // 7. Clean <img> tags — keep src (data: and https:), strip dangerous ones; add display style
   h = h.replace(/<img\s+([^>]*)>/gi, (_, attrs) => {

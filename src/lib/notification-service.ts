@@ -931,8 +931,10 @@ export async function notifyCommentAdded(issue: {
     `<tr>` +
     `<td style="width:42px;vertical-align:top"><span style="display:inline-block;width:32px;height:32px;line-height:32px;border-radius:50%;background:#0052CC;color:#fff;font-size:12px;font-weight:700;text-align:center">${commenterInitials}</span></td>` +
     `<td style="vertical-align:middle;font-size:13px;color:#555">` +
-    `<b style="color:#172B4D">${commenterName}</b> commented on ` +
-    `<a href="${issueUrl(issue.key)}" style="color:#0052CC;text-decoration:none;font-weight:600">[${displayKey}] ${issue.summary}</a>` +
+    // Names and summaries are user-typed text: escaped so they can't add
+    // markup (fake links/buttons) to an email sent from the company mailbox.
+    `<b style="color:#172B4D">${escapeHtml(commenterName)}</b> commented on ` +
+    `<a href="${issueUrl(issue.key)}" style="color:#0052CC;text-decoration:none;font-weight:600">[${escapeHtml(String(displayKey))}] ${escapeHtml(String(issue.summary || ''))}</a>` +
     `</td>` +
     `</tr>` +
     `</table>` +
