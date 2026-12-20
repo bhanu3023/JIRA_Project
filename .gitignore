@@ -50,3 +50,6 @@ neutara_db_dump.sql.gz
 /neutara_db_backup.sql
 *.dump
 *_db_backup.sql
+
+# TypeScript incremental build cache
+tsconfig.tsbuildinfo
