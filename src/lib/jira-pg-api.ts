@@ -14110,7 +14110,16 @@ async function _handleJiraPgApi(
           // 403 here, since this is the actual enforcement point.
           const overrideDeptsForResolve: string[] = Array.isArray(originRow.rows[0]?.resolve_override_depts) ? originRow.rows[0].resolve_override_depts : [];
           const isOverrideAuthorized = !!currentDeptForResolve && overrideDeptsForResolve.some((d) => String(d).trim().toLowerCase() === currentDeptForResolve.trim().toLowerCase());
-          if (originDept && currentDeptForResolve && originDept.trim().toLowerCase() !== currentDeptForResolve.trim().toLowerCase() && !isOverrideAuthorized) {
+          // Same third rule as GET /issues/:key's canResolveHere: the
+          // assignee is a real member of the queue the ticket sits in now.
+          // Without it the dropdown offered Resolved and this then 403'd.
+          let assigneeInCurrentQueue = false;
+          if (!isOverrideAuthorized && currentDeptForResolve && issue.assigneeId && (issue.space as any)?.key) {
+            const cq = await pool.query(`SELECT queues FROM custom_queues WHERE space_key = $1`, [(issue.space as any).key]).catch(() => null);
+            const q = (cq?.rows[0]?.queues || []).find((qq: any) => String(qq.name || '').trim().toLowerCase() === currentDeptForResolve.trim().toLowerCase());
+            assigneeInCurrentQueue = !!(q && Array.isArray(q.memberIds) && q.memberIds.includes(issue.assigneeId));
+          }
+          if (originDept && currentDeptForResolve && originDept.trim().toLowerCase() !== currentDeptForResolve.trim().toLowerCase() && !isOverrideAuthorized && !assigneeInCurrentQueue) {
             return json({ error: `This ticket was raised by ${originDept} — only ${originDept} can mark it resolved. Route it back there instead.` }, 403);
           }
         }
