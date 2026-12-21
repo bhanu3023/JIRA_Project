@@ -67,7 +67,29 @@ async function main() {
   console.log(`\nRule 1 current == origin       : ${r1}`);
   console.log(`Rule 2 override for current    : ${r2}`);
   console.log(`Rule 3 assignee in current queue: ${r3}`);
-  console.log(`=> Resolved shown: ${r1 || r2 || r3 ? 'YES' : 'NO'}`);
+  console.log(`=> Permission to resolve: ${r1 || r2 || r3 ? 'YES' : 'NO'}`);
+
+  // What the ticket page's status dropdown is actually built from: the
+  // current queue's own status list, narrowed to the workflow's transitions
+  // out of the current status (if it has any from it).
+  if (curQueue) {
+    const sts = Array.isArray(curQueue.queueStatuses) ? curQueue.queueStatuses : [];
+    const trs = (Array.isArray(curQueue.queueTransitions) ? curQueue.queueTransitions : [])
+      .map((x) => ({ from: x.fromStatusId ?? x.from, to: x.toStatusId ?? x.to }));
+    const cur = Object.entries(t.dept_statuses || {}).find(([k]) => lc(k) === lc(t.current_department))?.[1] || {};
+    console.log(`\n${t.current_department} queue statuses (${sts.length}):`);
+    for (const s of sts) console.log(`  ${s.id}  "${s.name}"  category=${s.category}`);
+    if (!sts.length) console.log(`  (none -- statusIds: ${JSON.stringify(curQueue.statusIds || [])})`);
+    console.log(`Transitions: ${trs.length}`);
+    const fromCur = trs.filter((x) => x.from === cur.id);
+    console.log(`Transitions out of current status id ${cur.id}: ${fromCur.length}`);
+    const byId = Object.fromEntries(sts.map((s) => [s.id, s]));
+    const pool2 = fromCur.length ? fromCur.map((x) => byId[x.to]).filter(Boolean) : sts;
+    const offered = pool2.filter((s) => s.id !== cur.id && lc(s.name) !== lc(cur.name));
+    console.log(`Dropdown would offer: ${offered.map((s) => `"${s.name}"(${s.category})`).join(', ') || '(nothing)'}`);
+    const anyDone = offered.some((s) => s.category === 'done');
+    console.log(`=> A done/Resolved option in the dropdown: ${anyDone && (r1 || r2 || r3) ? 'YES' : 'NO'}`);
+  }
 }
 
 main().then(() => pool.end()).catch(async (err) => { console.error(err); await pool.end(); process.exit(1); });
