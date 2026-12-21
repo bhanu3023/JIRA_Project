@@ -456,7 +456,11 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // 'pre-sales-team' added after the standalone "Pre-Sales" queue was merged
   // into it and deleted -- this exemption otherwise silently stopped
   // applying to every ticket created there from that point on.
-  const skipsProjectManager = ['pre-sales', 'pre-sales-team', 'qa', 'infra'].includes(form.department.trim().toLowerCase());
+  // Matched ignoring case, spaces and dashes so "Pre-Sales-Team",
+  // "Pre-Sales Team", "Presales" etc. all count.
+  const deptLetters = form.department.toLowerCase().replace(/[^a-z]/g, '');
+  const isPresalesForm = deptLetters === 'presales' || deptLetters === 'presalesteam';
+  const skipsProjectManager = isPresalesForm || ['qa', 'infra'].includes(form.department.trim().toLowerCase());
   // Infra keeps Combination, Product Type, and Project Pool on the form
   // (still useful data to capture when known) but, unlike every other
   // migration-style department, never requires them to create a ticket --
@@ -470,7 +474,9 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // tickets don't fit the "what kind of problem" categories this field
   // offers, regardless of which board the QA queue lives on.
   const ticketCategoryRequired = !OPTIONAL_TICKET_CATEGORY_SPACE_KEYS.has(selectedSpaceKey.toUpperCase())
-    && form.department.trim().toLowerCase() !== 'qa';
+    && form.department.trim().toLowerCase() !== 'qa'
+    // Pre-Sales-Team picks a Work Type instead -- Ticket Category is optional there, by request.
+    && !isPresalesForm;
   const showMigrationFields = !NON_MIGRATION_SPACE_KEYS.has(selectedSpaceKey.toUpperCase());
 
   // Narrow the Status dropdown to the selected queue's own status list, same
