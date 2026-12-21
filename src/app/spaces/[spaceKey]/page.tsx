@@ -3849,7 +3849,7 @@ function SpaceDetailContent() {
                           const rowTypeLower = String((issue as any).type || '').toLowerCase();
                           const presalesRowAllowed = (s: any) => {
                             const n = String(s?.name || '').trim().toLowerCase();
-                            if ((n === 'future event' || n === 'duplicate event') && !(rowDeptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(rowTypeLower))) return false;
+                            if (n === 'future event' && !(rowDeptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(rowTypeLower))) return false;
                             return true;
                           };
                           const options = (validIds.length > 0 ? optionStatuses.filter(s => validIds.includes(s.id)) : optionStatuses.filter(s => s.id !== st.id)).filter(presalesRowAllowed);

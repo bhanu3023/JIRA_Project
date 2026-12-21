@@ -302,8 +302,6 @@ class ApiClient {
       issues: any[]; total: number; page: number; totalPages: number;
       // Only when params.productTypeCounts = '1'.
       productTypeCounts?: { content: number; message: number; email: number; multiple: number; other: number; none: number };
-      // Only when params.infraIssueTypeCounts = '1'. Key '' = not set.
-      infraIssueTypeCounts?: Record<string, number>;
     }>(`/issues?${qs}`);
   }
   getIssue(key: string) { return this.request<any>(`/issues/${key}`); }
