@@ -302,6 +302,8 @@ class ApiClient {
       issues: any[]; total: number; page: number; totalPages: number;
       // Only when params.productTypeCounts = '1'.
       productTypeCounts?: { content: number; message: number; email: number; multiple: number; other: number; none: number };
+      // Same condition; per-option counts keyed by lower-cased value.
+      facetCounts?: { infraIssueType: Record<string, number>; type: Record<string, number> };
     }>(`/issues?${qs}`);
   }
   getIssue(key: string) { return this.request<any>(`/issues/${key}`); }

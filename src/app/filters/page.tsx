@@ -116,13 +116,16 @@ const PRIORITY_LABELS: Record<string, string> = {
 
 /* ─── inline dropdown ─── */
 function DropBtn({
-  label, options, selected, onChange, align = 'left',
+  label, options, selected, onChange, align = 'left', counts,
 }: {
   label: string;
   options: { value: string; label: string }[];
   selected: string[];
   onChange: (v: string[]) => void;
   align?: 'left' | 'right';
+  // Optional per-option issue counts for the current result, keyed by the
+  // option value lower-cased. Shown on the right of each option.
+  counts?: Record<string, number>;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
@@ -233,6 +236,17 @@ function DropBtn({
                     {selected.includes(opt.value) && <Check size={10} className="text-white" strokeWidth={3} />}
                   </div>
                   <span className="flex-1 truncate text-left">{opt.label}</span>
+                  {counts && (() => {
+                    const n = counts[opt.value.trim().toLowerCase()] ?? 0;
+                    return (
+                      <span className={cn(
+                        'flex-shrink-0 rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums',
+                        n > 0 ? 'bg-gray-100 text-gray-700' : 'text-gray-300',
+                      )}>
+                        {n.toLocaleString()}
+                      </span>
+                    );
+                  })()}
                 </button>
               ))
             )}
@@ -1179,6 +1193,9 @@ export default function FiltersPage() {
   const [total, setTotal]     = useState(0);
   // Product Type split of all `total` matches (not just this page).
   const [productCounts, setProductCounts] = useState<Record<string, number> | null>(null);
+  // Per-option counts for the Infra Issue Type / Ticket Type dropdowns, from
+  // the same result set as the issue total (keys lower-cased).
+  const [facetCounts, setFacetCounts] = useState<{ infraIssueType: Record<string, number>; type: Record<string, number> } | null>(null);
   // 1000, not 100 -- by request, a normal filtered view (hundreds of
   // matches) should show entirely on one screen with no clicking through
   // pages at all. This page used to fetch page=1/limit=100 unconditionally
@@ -1639,12 +1656,13 @@ export default function FiltersPage() {
           // page take multiple seconds to load. 100 keeps a generous browsing window
           // while cutting the payload by ~90%.
           const params = { ...buildFilterParams(), page: String(page), limit: String(PAGE_SIZE), productTypeCounts: '1' };
-          const { issues: list, total: tot, productTypeCounts } = await api.getIssues(params);
+          const { issues: list, total: tot, productTypeCounts, facetCounts: fc } = await api.getIssues(params);
           if (cancelled) return;
           setIssues(list as any[]);
           setTotal(tot);
           setProductCounts(productTypeCounts ?? null);
-        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); } }
+          setFacetCounts(fc ?? null);
+        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); setFacetCounts(null); } }
         if (!cancelled) setLoadingIssues(false);
       })();
     }, 150);
@@ -2338,7 +2356,7 @@ export default function FiltersPage() {
             selected={selAssignees}
             onChange={setSelAssignees}
           />
-          <DropBtn label="Ticket Type" options={ISSUE_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] || t }))} selected={selTypes} onChange={setSelTypes} />
+          <DropBtn label="Ticket Type" options={ISSUE_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] || t }))} counts={facetCounts?.type} selected={selTypes} onChange={setSelTypes} />
           <DropBtn label="Status" options={availableStatuses} selected={selStatuses} onChange={setSelStatuses} />
 
           {/* SLA Breached filter */}
@@ -2485,6 +2503,7 @@ export default function FiltersPage() {
                 <DropBtn
                   label="Infra Issue Type"
                   options={INFRA_ISSUE_TYPES.map(v => ({ value: v, label: v }))}
+                  counts={facetCounts?.infraIssueType}
                   selected={selInfraIssueType}
                   onChange={setSelInfraIssueType}
                 />

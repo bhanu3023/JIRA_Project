@@ -9196,6 +9196,22 @@ async function _handleJiraPgApi(
     // counts for `total`. Opt-in, so other list views don't pay for it.
     const wantProductCounts = url.searchParams.get('productTypeCounts') === '1';
     let productTypeCounts: ProductTypeCounts | null = null;
+    // Per-option counts for the Filters page dropdowns (Infra Issue Type,
+    // Ticket Type), taken from exactly the same rows as productTypeCounts so
+    // the numbers always agree with the issue total. Keys are lower-cased
+    // and trimmed; the page looks options up the same way.
+    let facetCounts: { infraIssueType: Record<string, number>; type: Record<string, number> } | null = null;
+    const tallyFacets = (rows: Array<[string | null | undefined, string | null | undefined, number]>) => {
+      const out = { infraIssueType: {} as Record<string, number>, type: {} as Record<string, number> };
+      for (const [infra, type, cnt] of rows) {
+        const n = Number(cnt) || 0;
+        const ik = String(infra ?? '').trim().toLowerCase();
+        const tk = String(type ?? '').trim().toLowerCase();
+        if (ik) out.infraIssueType[ik] = (out.infraIssueType[ik] || 0) + n;
+        if (tk) out.type[tk] = (out.type[tk] || 0) + n;
+      }
+      return out;
+    };
     // Safety ceiling only -- the actual candidate-set size fetched below is
     // whichever is SMALLER of this and the real matching-row count (see the
     // `Math.min(..., SLA_PREFILTER_CAP)` call sites). A fixed 5000 silently
@@ -9678,7 +9694,7 @@ async function _handleJiraPgApi(
         total = issues.length; // placeholder -- corrected after breach filtering below
       } else {
         const productGroups = wantProductCounts
-          ? db.issue.groupBy({ by: ['productType'], where: where as any, _count: { _all: true } })
+          ? db.issue.groupBy({ by: ['productType', 'infraIssueType', 'type'], where: where as any, _count: { _all: true } })
               .catch((e: any) => { console.error('[product type counts failed]', e?.message || e); return null; })
           : null;
         [total, issues] = await Promise.all([
@@ -9712,7 +9728,10 @@ async function _handleJiraPgApi(
           }),
         ]);
         const groups = productGroups ? await productGroups : null;
-        if (groups) productTypeCounts = bucketProductTypes(groups.map((g: any) => [g.productType, g._count._all]));
+        if (groups) {
+          productTypeCounts = bucketProductTypes(groups.map((g: any) => [g.productType, g._count._all]));
+          facetCounts = tallyFacets(groups.map((g: any) => [g.infraIssueType, g.type, g._count._all]));
+        }
       }
 
       try {
@@ -11069,18 +11088,21 @@ async function _handleJiraPgApi(
         // Same rows as the count; with the SLA prefilter the split is taken
         // from its final matches instead (below).
         if (wantProductCounts && !needsSlaPrefilter) {
-          const groups = await pool.query<{ pt: string | null; cnt: number }>(
-            `SELECT i."productType" AS pt, COUNT(*)::int AS cnt
+          const groups = await pool.query<{ pt: string | null; it: string | null; ty: string | null; cnt: number }>(
+            `SELECT i."productType" AS pt, i."infraIssueType" AS it, i.type AS ty, COUNT(*)::int AS cnt
              FROM issues i
              LEFT JOIN statuses s ON i."statusId" = s.id
              WHERE i."spaceId" = ANY($1::text[])
                AND ${deptDeptMatchSql}
              ${deptSearchClause}
              ${deptExtraSql}
-             GROUP BY i."productType"`,
+             GROUP BY i."productType", i."infraIssueType", i.type`,
             countParams
           ).catch((e) => { console.error('[product type counts failed]', e?.message || e); return null; });
-          if (groups) productTypeCounts = bucketProductTypes(groups.rows.map((r) => [r.pt, r.cnt]));
+          if (groups) {
+            productTypeCounts = bucketProductTypes(groups.rows.map((r) => [r.pt, r.cnt]));
+            facetCounts = tallyFacets(groups.rows.map((r) => [r.it, r.ty, r.cnt]));
+          }
         }
       } catch (err) { console.error('[dept count query failed]', err); deptCandidateCount = 0; }
       // placeholder when SLA-prefiltering -- corrected after breach filtering below
@@ -11175,10 +11197,13 @@ async function _handleJiraPgApi(
           prefilteredTotal = matchingIds.length;
           if (wantProductCounts) {
             const groups = matchingIds.length
-              ? await pool.query(`SELECT "productType" AS pt, COUNT(*)::int AS cnt FROM issues WHERE id = ANY($1::text[]) GROUP BY "productType"`, [matchingIds])
+              ? await pool.query(`SELECT "productType" AS pt, "infraIssueType" AS it, type AS ty, COUNT(*)::int AS cnt FROM issues WHERE id = ANY($1::text[]) GROUP BY "productType", "infraIssueType", type`, [matchingIds])
                   .then((r) => r.rows, (e) => { console.error('[product type counts failed]', e?.message || e); return null; })
               : [];
-            if (groups) productTypeCounts = bucketProductTypes(groups.map((r: any) => [r.pt, r.cnt]));
+            if (groups) {
+              productTypeCounts = bucketProductTypes(groups.map((r: any) => [r.pt, r.cnt]));
+              facetCounts = tallyFacets(groups.map((r: any) => [r.it, r.ty, r.cnt]));
+            }
           }
           const sliceStart = (page - 1) * limit;
           const pageIds = matchingIds.slice(sliceStart, sliceStart + limit);
@@ -11678,7 +11703,10 @@ async function _handleJiraPgApi(
           deptTotal = prefilteredTotal;
         } else {
           deptTotal = enrichedIssues.length;
-          if (wantProductCounts) productTypeCounts = bucketProductTypes(enrichedIssues.map((i: any) => [i.productType, 1]));
+          if (wantProductCounts) {
+            productTypeCounts = bucketProductTypes(enrichedIssues.map((i: any) => [i.productType, 1]));
+            facetCounts = tallyFacets(enrichedIssues.map((i: any) => [i.infraIssueType, i.type, 1]));
+          }
           const sliceStart = (page - 1) * limit;
           enrichedIssues = enrichedIssues.slice(sliceStart, sliceStart + limit);
         }
@@ -11811,6 +11839,7 @@ async function _handleJiraPgApi(
       page,
       totalPages: Math.max(1, Math.ceil(deptTotal / limit)),
       ...(productTypeCounts ? { productTypeCounts } : {}),
+      ...(facetCounts ? { facetCounts } : {}),
     });
   }
 
