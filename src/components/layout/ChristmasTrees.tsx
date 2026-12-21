@@ -7,7 +7,7 @@
 // click, not repeating until all have been told. A "Click me" label sits
 // above each tree so people know. Follows the same season and profile-menu
 // switch as the lights, snow and Santa (lib/festive).
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useFestive } from '@/lib/festive';
 
 export const TREE_W = 104;
@@ -219,13 +219,30 @@ function useJokeDeck() {
 type Side = 'left' | 'right';
 type Bubble = { side: Side; setup: string; punchline: string; revealed: boolean; n: number };
 
-function SpeechBubble({ side, onClick, children }: { side: Side; onClick: () => void; children: ReactNode }) {
+// Each tree can be dragged sideways along the bottom of the screen. Its spot
+// is kept as the distance from its own corner (left tree from the left edge,
+// right tree from the right edge) and remembered in this browser.
+const EDGE = 4;            // closest a tree sits to the screen edge
+const DRAG_PX = 5;         // movement past this is a drag, not a click
+const BUBBLE_MAX_W = 270;
+const POS_KEY = 'xtree-pos';
+type Pos = Record<Side, number>;
+
+function clampPos(px: number) {
+  const max = typeof window === 'undefined' ? px : Math.max(EDGE, window.innerWidth - TREE_W - EDGE);
+  return Math.min(max, Math.max(EDGE, px));
+}
+
+function SpeechBubble({ side, offset, onClick, children }: { side: Side; offset: number; onClick: () => void; children: ReactNode }) {
+  // Keep the bubble on screen when its tree has been dragged to the far side.
+  const maxOffset = typeof window === 'undefined' ? offset : Math.max(8, window.innerWidth - BUBBLE_MAX_W - 8);
+  const edge = Math.min(offset + 8, maxOffset);
   return (
     <div
       role="status"
       onClick={onClick}
-      className={`xtree-bubble fixed z-50 max-w-[270px] cursor-pointer rounded-2xl bg-white px-3.5 py-2.5 text-[13px] leading-snug text-gray-800 shadow-lg ring-1 ring-green-200 ${side === 'left' ? 'left-3 origin-bottom-left' : 'right-3 origin-bottom-right'}`}
-      style={{ bottom: TREE_H + 8 }}
+      className={`xtree-bubble fixed z-50 max-w-[270px] cursor-pointer rounded-2xl bg-white px-3.5 py-2.5 text-[13px] leading-snug text-gray-800 shadow-lg ring-1 ring-green-200 ${side === 'left' ? 'origin-bottom-left' : 'origin-bottom-right'}`}
+      style={{ bottom: TREE_H + 8, [side]: edge }}
     >
       {children}
       {/* tail pointing down at the tree */}
@@ -244,7 +261,54 @@ export default function ChristmasTrees() {
 
   useEffect(() => clearTimers, []);
 
+  const [pos, setPos] = useState<Pos>({ left: EDGE, right: EDGE });
+  const drag = useRef<{ side: Side; startX: number; startPos: number; moved: boolean; id: number } | null>(null);
+  const justDragged = useRef(false);
+
+  // Restore saved spots after mount (not during render, so server and browser
+  // agree), and pull trees back on screen when the window shrinks.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+      if (saved && typeof saved.left === 'number' && typeof saved.right === 'number') {
+        setPos({ left: clampPos(saved.left), right: clampPos(saved.right) });
+      }
+    } catch { /* ignore a bad saved value */ }
+    const onResize = () => setPos((p) => ({ left: clampPos(p.left), right: clampPos(p.right) }));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   if (!festive) return null;
+
+  const onPointerDown = (side: Side) => (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    drag.current = { side, startX: e.clientX, startPos: pos[side], moved: false, id: e.pointerId };
+  };
+  const onPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    if (!d.moved) {
+      if (Math.abs(dx) < DRAG_PX) return;
+      d.moved = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    // Left tree moves with the pointer; the right tree is measured from the
+    // right edge, so its distance grows as the pointer moves left.
+    const next = clampPos(d.startPos + (d.side === 'left' ? dx : -dx));
+    setPos((p) => (p[d.side] === next ? p : { ...p, [d.side]: next }));
+  };
+  const onPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    if (d.moved) {
+      justDragged.current = true; // swallow the click that follows a drag
+      setTimeout(() => { justDragged.current = false; }, 0);
+      setPos((p) => { try { localStorage.setItem(POS_KEY, JSON.stringify(p)); } catch { /* storage full or blocked */ } return p; });
+    }
+  };
 
   const tell = (side: Side) => {
     const [setup, punchline] = nextJoke();
@@ -271,10 +335,19 @@ export default function ChristmasTrees() {
     return (
       <button
         type="button"
-        onClick={() => tell(side)}
-        title="Click me for a dad joke!"
+        onClick={() => {
+          if (justDragged.current) { justDragged.current = false; return; }
+          tell(side);
+        }}
+        onPointerDown={onPointerDown(side)}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onDragStart={(e) => e.preventDefault()}
+        title="Click me for a dad joke! Drag me sideways to move me."
         aria-label="Tell me a dad joke"
-        className={`fixed bottom-0 z-30 cursor-pointer select-none border-0 bg-transparent p-0 transition-transform hover:scale-105 active:scale-95 ${side === 'left' ? 'left-1 origin-bottom-left' : 'right-1 origin-bottom-right'}`}
+        className={`fixed bottom-0 z-30 cursor-pointer select-none border-0 bg-transparent p-0 transition-transform hover:scale-105 active:scale-95 ${side === 'left' ? 'origin-bottom-left' : 'origin-bottom-right'}`}
+        style={{ [side]: pos[side], touchAction: 'pan-y' }}
       >
         {!talking && (
           <span className="xtree-label pointer-events-none absolute left-1/2 whitespace-nowrap rounded-full bg-red-600 px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-md ring-2 ring-white"
@@ -293,7 +366,7 @@ export default function ChristmasTrees() {
       {tree('left')}
       {tree('right')}
       {bubble && (
-        <SpeechBubble key={`j${bubble.n}`} side={bubble.side} onClick={onBubbleClick}>
+        <SpeechBubble key={`j${bubble.n}`} side={bubble.side} offset={pos[bubble.side]} onClick={onBubbleClick}>
           <p className="font-medium">{bubble.setup}</p>
           {bubble.revealed ? (
             <p key="p" className="xtree-punch mt-1.5 text-[14px] font-bold text-green-700">{bubble.punchline}</p>
