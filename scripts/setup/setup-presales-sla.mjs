@@ -116,14 +116,26 @@ async function main() {
     const toAdd = [];
     if (!hasName('future event')) toAdd.push({ id: 'qst_presalesteam_futureevent', name: 'Future Event', color: '#8B5CF6', category: 'in_progress' });
     if (!hasName('duplicate event')) toAdd.push({ id: 'qst_presalesteam_duplicateevent', name: 'Duplicate Event', color: '#6B7280', category: 'done' });
-    if (!toAdd.length) {
-      console.log(`\nPre-Sales-Team queue already has Future Event and Duplicate Event.`);
-    } else {
-      for (const s of toAdd) { list.push({ ...s, order: nextOrder() }); console.log(`\nPre-Sales-Team queue: will add status "${s.name}" (${s.category}).`); }
-      if (APPLY) {
-        psQueue.queueStatuses = list;
-        await pool.query(`UPDATE custom_queues SET queues = $1::jsonb, updated_at = NOW() WHERE space_key = $2`, [JSON.stringify(queues), SPACE_KEY]);
+    // Statuses that already existed (e.g. added by hand) must still have the
+    // right category: Future Event 'in_progress' (the clock pauses, ticket
+    // stays open), Duplicate Event 'done' (closes the ticket, stops clocks).
+    const WANT = { 'future event': 'in_progress', 'duplicate event': 'done' };
+    let fixed = 0;
+    for (const s of list) {
+      const want = WANT[String(s.name || '').trim().toLowerCase()];
+      if (!want) continue;
+      if (s.category === want) {
+        console.log(`\nPre-Sales-Team queue: "${s.name}" exists, category ${s.category} -- OK.`);
+      } else {
+        console.log(`\nPre-Sales-Team queue: "${s.name}" has category ${s.category || '(none)'} -- will change to ${want}.`);
+        s.category = want;
+        fixed++;
       }
+    }
+    for (const s of toAdd) { list.push({ ...s, order: nextOrder() }); console.log(`\nPre-Sales-Team queue: will add status "${s.name}" (${s.category}).`); }
+    if (APPLY && (toAdd.length || fixed)) {
+      psQueue.queueStatuses = list;
+      await pool.query(`UPDATE custom_queues SET queues = $1::jsonb, updated_at = NOW() WHERE space_key = $2`, [JSON.stringify(queues), SPACE_KEY]);
     }
   }
 
