@@ -808,7 +808,8 @@ const STATIC_COLUMN_OPTIONS = [
   { value: 'status', label: 'Status' },
   { value: 'priority', label: 'Priority' },
   { value: 'slaBreached', label: 'SLA Breached' },
-  { value: 'overdue', label: 'Overdue' },
+  // Overdue removed by request: the team follows SLA Breached only, and the
+  // two columns mostly showed the same thing (Due Date = SLA deadline).
   { value: 'timeSpent', label: 'Time Spent' },
 ];
 const STATIC_COLUMN_IDS = STATIC_COLUMN_OPTIONS.map((c) => c.value);
@@ -1339,7 +1340,7 @@ export default function FiltersPage() {
     // filters"), so unlike reporter/priority above there's no activeExtras
     // entry to also flip for it to become visible.
     if (qpSlaBreached === 'yes' || qpSlaBreached === 'no') setSelBreached(qpSlaBreached);
-    if (qpOverdue === 'yes' || qpOverdue === 'no') setSelOverdue(qpOverdue);
+    // Overdue filter removed -- old links' overdue param is ignored.
 
     // Full self-persistence round-trip (written by the sync effect below,
     // using its own distinct param names so it never collides with the
@@ -1397,7 +1398,7 @@ export default function FiltersPage() {
     if (rInfraIssueType) setSelInfraIssueType(splitMultiParam(rInfraIssueType, pipeSep));
     if (rTicketCategory) setSelTicketCategory(splitMultiParam(rTicketCategory, pipeSep));
     if (rBreached === 'yes' || rBreached === 'no') setSelBreached(rBreached);
-    if (rOverdue === 'yes' || rOverdue === 'no') setSelOverdue(rOverdue);
+    // rOverdue ignored (Overdue filter removed).
     if (rQ) setText(rQ);
     // rExtras and each field's own r* param are two SEPARATE pieces of
     // persisted state -- a URL that sets e.g. rProjectManager without also
@@ -1456,7 +1457,7 @@ export default function FiltersPage() {
     if (selTicketCategory.length) p.rTicketCategory = selTicketCategory.join(MULTI_SEP);
     if (p.rProductType || p.rProductionTicket || p.rCustomerName || p.rClientName || p.rInfraIssueType || p.rTicketCategory) p.rSep = 'pipe';
     if (selBreached) p.rBreached = selBreached;
-    if (selOverdue) p.rOverdue = selOverdue;
+    // (Overdue filter removed)
     if (text.trim()) p.rQ = text.trim();
     if (activeExtras.length) p.rExtras = activeExtras.join(',');
     return p;
@@ -1620,7 +1621,7 @@ export default function FiltersPage() {
         if (selInfraIssueType.length) params.infraIssueType = selInfraIssueType.join(MULTI_SEP);
         if (selTicketCategory.length) params.ticketCategory = selTicketCategory.join(MULTI_SEP);
         if (selBreached) params.slaBreached = selBreached;
-        if (selOverdue) params.overdue = selOverdue;
+        // (Overdue filter removed)
         // Content/Message/Email/Multiple/Other/No product type chip, if one
         // is active -- see productTypeBucketSql/productTypeBucketPrisma.
         if (selProductTypeBucket) params.productTypeBucket = selProductTypeBucket;
@@ -1819,7 +1820,7 @@ export default function FiltersPage() {
         (id) => activeExtras.includes(id) || fieldsWithSelectedValue[id as keyof typeof fieldsWithSelectedValue],
       );
       const header = [
-        'Key', 'Type', 'Summary', 'Assignee', 'Worked By', 'Reporter', 'Status', 'Priority', 'SLA Breached', 'SLA Breached By', 'SLA Breached Dept', 'Overdue', 'Department',
+        'Key', 'Type', 'Summary', 'Assignee', 'Worked By', 'Reporter', 'Status', 'Priority', 'SLA Breached', 'SLA Breached By', 'SLA Breached Dept', 'Department',
         'Created', 'Updated',
         ...extraCols.map((id) => EXPORT_EXTRA_COLUMNS[id].label),
       ];
@@ -1869,7 +1870,6 @@ export default function FiltersPage() {
           issue.sla_breached == null ? 'N/A' : issue.sla_breached ? 'Yes' : 'No',
           issue.sla_breached ? (issue.sla_breached_by ?? '') : '',
           issue.sla_breached ? (issue.sla_breached_dept ?? '') : '',
-          issue.overdue ? 'Yes' : 'No',
           // Reverted per explicit follow-up request: Department should always
           // reflect the ticket's real CURRENT department here, even on a row
           // surfaced by a past department's worked-on credit (Assignee can
@@ -2025,7 +2025,7 @@ export default function FiltersPage() {
     setSelInfraIssueType(c.infraIssueType || []);
     setSelTicketCategory(c.ticketCategory || []);
     setSelBreached(c.slaBreached || '');
-    setSelOverdue(c.overdue || '');
+    // Saved filters' old overdue value is ignored (filter removed).
     // Show the bar button of every field that has a value, plus whatever
     // was visible when it was saved.
     const implied: [boolean, string][] = [
@@ -2092,7 +2092,7 @@ export default function FiltersPage() {
     ...(selInfraIssueType.length ? { infraIssueType: selInfraIssueType } : {}),
     ...(selTicketCategory.length ? { ticketCategory: selTicketCategory } : {}),
     ...(selBreached ? { slaBreached: selBreached } : {}),
-    ...(selOverdue ? { overdue: selOverdue } : {}),
+    // (Overdue filter removed)
     ...(activeExtras.length ? { extras: activeExtras } : {}),
   };
 
@@ -2361,12 +2361,6 @@ export default function FiltersPage() {
 
           {/* SLA Breached filter */}
           <YesNoFilterBtn value={selBreached} onChange={setSelBreached} label="SLA Breached" yesLabel="Yes — Breached" noLabel="No — Not Breached" />
-
-          {/* Overdue filter -- distinct from SLA Breached: this is the ticket's
-              own dueDate field crossing "now" while still open, unrelated to
-              any SLA policy's own duration clock (see the dueDate-vs-SLA
-              comment on the Monitoring Agent's due-date section). */}
-          <YesNoFilterBtn value={selOverdue} onChange={setSelOverdue} label="Overdue" yesLabel="Yes — Overdue" noLabel="No — Not Overdue" />
 
           <div className="flex items-center gap-2 ml-auto flex-shrink-0">
             {/* More filters — adds extras to row 2 */}
@@ -2781,7 +2775,6 @@ export default function FiltersPage() {
                 {visibleStaticCols.includes('status') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-28">Status</th>}
                 {visibleStaticCols.includes('priority') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-16">Priority</th>}
                 {visibleStaticCols.includes('slaBreached') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-20">SLA Breached</th>}
-                {visibleStaticCols.includes('overdue') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-16">Overdue</th>}
                 {visibleStaticCols.includes('timeSpent') && <th className="px-2 py-2.5 text-right text-[10.5px] font-semibold uppercase tracking-wide w-20">Time Spent</th>}
               </tr>
             </thead>
@@ -3039,18 +3032,6 @@ export default function FiltersPage() {
                           </span>
                         )}
                       </div>
-                    ) : (
-                      <span className="inline-flex items-center rounded-full bg-gray-100 border border-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-400">No</span>
-                    )}
-                  </td>
-                  )}
-                  {visibleStaticCols.includes('overdue') && (
-                  <td className="px-2 py-2.5">
-                    {/* The ticket's own dueDate crossing "now" while still open --
-                        independent of SLA Breached, which is the fact this exact
-                        column used to be confused with (see YesNoFilterBtn above). */}
-                    {issue.overdue ? (
-                      <span className="inline-flex items-center rounded-full bg-orange-100 border border-orange-200 px-2 py-0.5 text-[11px] font-semibold text-orange-600">Yes</span>
                     ) : (
                       <span className="inline-flex items-center rounded-full bg-gray-100 border border-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-400">No</span>
                     )}
