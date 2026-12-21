@@ -3214,6 +3214,62 @@ async function emailPresalesTeamNewTicket(issueId: string): Promise<void> {
   } catch (e: any) { console.error('[Presales new-ticket email]', issueId, e?.message || e); }
 }
 
+// Stops the 2h acknowledgement clock (once -- the WHERE guards repeats),
+// records who did it, and emails the sales rep with the Presales team CC'd.
+// `r` is a row with key, cf_key, summary, presales_ack_started_at,
+// presales_acked_at, space_key, space_name, reporter_email. Returns true if
+// this call is the one that acknowledged the ticket.
+async function acknowledgePresales(r: any, issueId: string, dept: string, userId: string | null, notify: boolean): Promise<boolean> {
+  if (!r?.presales_ack_started_at || r.presales_acked_at) return false;
+  const actor = userId
+    ? await db.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true, email: true } })
+    : null;
+  const actorName = actor ? (`${actor.firstName} ${actor.lastName}`.trim() || actor.email) : 'System';
+  const ackAt = new Date();
+  const upd = await pool.query(
+    `UPDATE issues SET presales_acked_at=$1, presales_acked_by=$2 WHERE id=$3 AND presales_acked_at IS NULL`,
+    [ackAt, actorName, issueId]
+  );
+  if (!upd.rowCount) return false;
+  // Closing a ticket straight from Open as a duplicate stops the clock,
+  // but isn't something to tell the sales rep "acknowledged" about.
+  if (notify) {
+    await logSlaHistory(null, issueId, `SLA acknowledged — ${dept} (${actorName})`);
+    getQueueMemberEmails(r.space_key, dept)
+      .then((teamEmails) => notifyPresalesAcknowledged({
+        key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
+        requesterEmail: r.reporter_email || null, acknowledgedByName: actorName, acknowledgedAt: ackAt, teamEmails,
+      }))
+      .catch((e: any) => console.error('[Presales ack email]', r.key, e?.message || e));
+  }
+  return true;
+}
+
+// Runs after a Pre-Sales-Team ticket is assigned to someone. Assigning it
+// counts as acknowledging it, same as moving it out of Open: the 2h
+// acknowledgement clock stops and the resolution clock starts (unless the
+// ticket is sitting in Future Event, which keeps it paused).
+async function applyPresalesAssignHook(issueId: string, userId: string | null): Promise<void> {
+  try {
+    const { rows: [r] } = await pool.query(
+      `SELECT i.key, i.cf_key, i.summary, i.presales_ack_started_at, i.presales_acked_at, i.dept_sla_log,
+              i.dept_statuses, i.current_department, i."resolvedAt",
+              s.key AS space_key, s.name AS space_name, rep.email AS reporter_email
+         FROM issues i JOIN spaces s ON s.id = i."spaceId" LEFT JOIN users rep ON rep.id = i."reporterId"
+        WHERE i.id = $1`,
+      [issueId]
+    );
+    if (!r || !isPresalesDept(r.current_department) || r.resolvedAt) return;
+    const dept: string = r.current_department;
+    const status = deptMapGet(r.dept_statuses || {}, dept);
+    if (status?.category === 'done') return;
+    const acked = await acknowledgePresales(r, issueId, dept, userId, true);
+    if (!acked || isFutureEventStatus(status?.name)) return;
+    const entry = deptMapGet(r.dept_sla_log || {}, dept);
+    if (entry && entry.status === 'paused') await startDeptSLA(null, issueId, dept);
+  } catch (e: any) { console.error('[Presales assign hook]', issueId, e?.message || e); }
+}
+
 // Runs after a Pre-Sales-Team ticket's queue status changes:
 // - first move out of Open = acknowledgement: stop the 2h clock, record who
 //   and when, email the sales rep (Presales team CC'd), start the
@@ -3236,27 +3292,10 @@ async function applyPresalesStatusHooks(opts: {
     );
     if (!r) return;
 
-    if (r.presales_ack_started_at && !r.presales_acked_at && opts.oldCategory === 'todo' && opts.newStatus.category !== 'todo') {
-      const actor = opts.userId
-        ? await db.user.findUnique({ where: { id: opts.userId }, select: { firstName: true, lastName: true, email: true } })
-        : null;
-      const actorName = actor ? (`${actor.firstName} ${actor.lastName}`.trim() || actor.email) : 'System';
-      const ackAt = new Date();
-      const upd = await pool.query(
-        `UPDATE issues SET presales_acked_at=$1, presales_acked_by=$2 WHERE id=$3 AND presales_acked_at IS NULL`,
-        [ackAt, actorName, opts.issueId]
-      );
-      // Closing a ticket straight from Open as a duplicate stops the clock,
-      // but isn't something to tell the sales rep "acknowledged" about.
-      if (upd.rowCount && !isDuplicateEventStatus(opts.newStatus.name)) {
-        await logSlaHistory(null, opts.issueId, `SLA acknowledged — ${opts.dept} (${actorName})`);
-        getQueueMemberEmails(r.space_key, opts.dept)
-          .then((teamEmails) => notifyPresalesAcknowledged({
-            key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
-            requesterEmail: r.reporter_email || null, acknowledgedByName: actorName, acknowledgedAt: ackAt, teamEmails,
-          }))
-          .catch((e: any) => console.error('[Presales ack email]', r.key, e?.message || e));
-      }
+    // Status hooks only run when the old status wasn't done, so a move out
+    // of Open is always the first touch (unless assignment already acked it).
+    if (opts.oldCategory === 'todo' && opts.newStatus.category !== 'todo') {
+      await acknowledgePresales(r, opts.issueId, opts.dept, opts.userId, !isDuplicateEventStatus(opts.newStatus.name));
     }
 
     const isRouting = /^(?:waiting\s+for|routed\s+to)\s+/i.test(opts.newStatus.name.trim());
@@ -12361,6 +12400,8 @@ async function _handleJiraPgApi(
           if (isPresalesDept(deptToSet) && (initStatus?.category || 'todo') === 'todo') {
             await initPresalesTicket(issue.id, deptToSet);
             emailPresalesTeamNewTicket(issue.id);
+            // Created already assigned to someone = acknowledged at creation.
+            if (issue.assigneeId) await applyPresalesAssignHook(issue.id, userId ?? null);
           } else {
             await startDeptSLA(null, issue.id, deptToSet);
           }
@@ -15268,6 +15309,12 @@ async function _handleJiraPgApi(
     // assignee notification entirely.
     const statusChangedForNotif = body.statusId !== undefined && issue.statusId !== data.statusId;
     const assigneeChangedForNotif = body.assigneeId !== undefined && issue.assigneeId !== data.assigneeId;
+
+    // Pre-Sales-Team: assigning the ticket to someone acknowledges it (stops
+    // the 2h clock). Covers every way this handler accepts an assignee.
+    if (data.assigneeId && data.assigneeId !== issue.assigneeId) {
+      await applyPresalesAssignHook(issue.id, userId);
+    }
 
     // current_department isn't a Prisma-schema column (raw ALTER TABLE, same
     // as dept_sla_log/dept_statuses elsewhere in this handler) -- `issue`
