@@ -3214,12 +3214,59 @@ async function emailPresalesTeamNewTicket(issueId: string): Promise<void> {
   } catch (e: any) { console.error('[Presales new-ticket email]', issueId, e?.message || e); }
 }
 
+// Pre-Sales-Team clock rules (see applyPresalesStatusHooks / applyPresalesAssignHook):
+// - Every ticket starts with only the 2h acknowledgement clock running.
+// - Demo / Technical Discussions / POC ("meeting" types): the first manual
+//   assignment or the first move out of Open acknowledges the ticket, and
+//   from then on the resolution clock stays paused -- the real work is the
+//   meeting itself, scheduled later. startDeptSLA enforces "stays paused".
+// - Every other work type: the first move out of Open acknowledges the
+//   ticket and starts the resolution clock.
+const PRESALES_MEETING_PAUSE_LABEL = 'SLA paused (Demo / Technical Discussions / POC)';
+const isPresalesMeetingType = (type: string | null | undefined) =>
+  FUTURE_EVENT_TYPES.has(String(type || '').toLowerCase());
+
+async function loadPresalesHookRow(issueId: string): Promise<any | null> {
+  const { rows: [r] } = await pool.query(
+    `SELECT i.key, i.cf_key, i.summary, i.type, i.presales_ack_started_at, i.presales_acked_at, i.dept_sla_log,
+            s.key AS space_key, s.name AS space_name, rep.email AS reporter_email
+       FROM issues i JOIN spaces s ON s.id = i."spaceId" LEFT JOIN users rep ON rep.id = i."reporterId"
+      WHERE i.id = $1`,
+    [issueId]
+  );
+  return r || null;
+}
+
+// Stops the 2h acknowledgement clock: records who and when, and (unless
+// `notify` is false) emails the sales rep with the Presales team CC'd.
+async function acknowledgePresalesTicket(r: any, issueId: string, dept: string, userId: string | null, notify: boolean): Promise<void> {
+  if (!r.presales_ack_started_at || r.presales_acked_at) return;
+  const actor = userId
+    ? await db.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true, email: true } })
+    : null;
+  const actorName = actor ? (`${actor.firstName} ${actor.lastName}`.trim() || actor.email) : 'System';
+  const ackAt = new Date();
+  const upd = await pool.query(
+    `UPDATE issues SET presales_acked_at=$1, presales_acked_by=$2 WHERE id=$3 AND presales_acked_at IS NULL`,
+    [ackAt, actorName, issueId]
+  );
+  if (upd.rowCount && notify) {
+    await logSlaHistory(null, issueId, `SLA acknowledged — ${dept} (${actorName})`);
+    getQueueMemberEmails(r.space_key, dept)
+      .then((teamEmails) => notifyPresalesAcknowledged({
+        key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
+        requesterEmail: r.reporter_email || null, acknowledgedByName: actorName, acknowledgedAt: ackAt, teamEmails,
+      }))
+      .catch((e: any) => console.error('[Presales ack email]', r.key, e?.message || e));
+  }
+}
+
 // Runs after a Pre-Sales-Team ticket's queue status changes:
-// - first move out of Open = acknowledgement: stop the 2h clock, record who
-//   and when, email the sales rep (Presales team CC'd), start the
-//   resolution clock.
-// - Future Event pauses the resolution clock; going back to In Progress
-//   resumes it from the remaining time.
+// - first move out of Open = acknowledgement (see acknowledgePresalesTicket).
+// - Demo / Technical Discussions / POC: the resolution clock stays paused
+//   (a clock still running from before this rule is paused now).
+// - Other types: Future Event pauses the resolution clock; going back to
+//   In Progress resumes it from the remaining time.
 // Routing (handled by performDeptHandoff) and Resolved / Duplicate Event
 // (handled by the close path) pause the clock themselves.
 async function applyPresalesStatusHooks(opts: {
@@ -3227,46 +3274,39 @@ async function applyPresalesStatusHooks(opts: {
   newStatus: { name: string; category: string }; userId: string | null;
 }): Promise<void> {
   try {
-    const { rows: [r] } = await pool.query(
-      `SELECT i.key, i.cf_key, i.summary, i.presales_ack_started_at, i.presales_acked_at, i.dept_sla_log,
-              s.key AS space_key, s.name AS space_name, rep.email AS reporter_email
-         FROM issues i JOIN spaces s ON s.id = i."spaceId" LEFT JOIN users rep ON rep.id = i."reporterId"
-        WHERE i.id = $1`,
-      [opts.issueId]
-    );
+    const r = await loadPresalesHookRow(opts.issueId);
     if (!r) return;
 
-    if (r.presales_ack_started_at && !r.presales_acked_at && opts.oldCategory === 'todo' && opts.newStatus.category !== 'todo') {
-      const actor = opts.userId
-        ? await db.user.findUnique({ where: { id: opts.userId }, select: { firstName: true, lastName: true, email: true } })
-        : null;
-      const actorName = actor ? (`${actor.firstName} ${actor.lastName}`.trim() || actor.email) : 'System';
-      const ackAt = new Date();
-      const upd = await pool.query(
-        `UPDATE issues SET presales_acked_at=$1, presales_acked_by=$2 WHERE id=$3 AND presales_acked_at IS NULL`,
-        [ackAt, actorName, opts.issueId]
-      );
+    if (opts.oldCategory === 'todo' && opts.newStatus.category !== 'todo') {
       // Closing a ticket straight from Open as a duplicate stops the clock,
       // but isn't something to tell the sales rep "acknowledged" about.
-      if (upd.rowCount && !isDuplicateEventStatus(opts.newStatus.name)) {
-        await logSlaHistory(null, opts.issueId, `SLA acknowledged — ${opts.dept} (${actorName})`);
-        getQueueMemberEmails(r.space_key, opts.dept)
-          .then((teamEmails) => notifyPresalesAcknowledged({
-            key: r.key, cfKey: r.cf_key, summary: r.summary, spaceKey: r.space_key, spaceName: r.space_name,
-            requesterEmail: r.reporter_email || null, acknowledgedByName: actorName, acknowledgedAt: ackAt, teamEmails,
-          }))
-          .catch((e: any) => console.error('[Presales ack email]', r.key, e?.message || e));
-      }
+      await acknowledgePresalesTicket(r, opts.issueId, opts.dept, opts.userId, !isDuplicateEventStatus(opts.newStatus.name));
     }
 
+    const entry = deptMapGet(r.dept_sla_log || {}, opts.dept);
     const isRouting = /^(?:waiting\s+for|routed\s+to)\s+/i.test(opts.newStatus.name.trim());
     if (isFutureEventStatus(opts.newStatus.name)) {
       await pauseDeptSLA(null, opts.issueId, opts.dept, 'SLA paused (Future Event)');
+    } else if (isPresalesMeetingType(r.type)) {
+      if (entry && entry.status !== 'paused') await pauseDeptSLA(null, opts.issueId, opts.dept, PRESALES_MEETING_PAUSE_LABEL);
     } else if (opts.newStatus.category === 'in_progress' && !isRouting) {
-      const entry = deptMapGet(r.dept_sla_log || {}, opts.dept);
       if (entry && entry.status === 'paused') await startDeptSLA(null, opts.issueId, opts.dept);
     }
   } catch (e: any) { console.error('[Presales status hooks]', opts.issueId, e?.message || e); }
+}
+
+// Runs after someone assigns a Pre-Sales-Team ticket by hand (not round-robin
+// at creation, not background jobs). Only Demo / Technical Discussions / POC:
+// the assignment acknowledges the ticket and the resolution clock stays
+// paused, the same as a first status change.
+async function applyPresalesAssignHook(issueId: string, dept: string, userId: string | null): Promise<void> {
+  try {
+    const r = await loadPresalesHookRow(issueId);
+    if (!r || !isPresalesMeetingType(r.type)) return;
+    await acknowledgePresalesTicket(r, issueId, dept, userId, true);
+    const entry = deptMapGet(r.dept_sla_log || {}, dept);
+    if (entry && entry.status !== 'paused') await pauseDeptSLA(null, issueId, dept, PRESALES_MEETING_PAUSE_LABEL);
+  } catch (e: any) { console.error('[Presales assign hook]', issueId, e?.message || e); }
 }
 
 async function startDeptSLA(issueKey: string | null, issueId: string | null, dept: string): Promise<void> {
@@ -3279,6 +3319,27 @@ async function startDeptSLA(issueKey: string | null, issueId: string | null, dep
     const log: Record<string, any> = row.rows[0]?.dept_sla_log || {};
     const wasStartedBefore = !!log[dept];
     const nowTs = new Date();
+    // Pre-Sales-Team Demo / Technical Discussions / POC: once the ticket has
+    // been picked up, its resolution clock stays paused (see
+    // applyPresalesAssignHook). Every path that would start or resume it --
+    // reopen, a route back from Dev, creating it already In Progress -- lands
+    // here, so hold it paused instead of running.
+    if (isPresalesDept(dept) && isPresalesMeetingType(row.rows[0]?.type)) {
+      const prev = deptMapGet(log, dept);
+      deptMapSet(log, dept, {
+        ...(prev || {}),
+        started_at: nowTs.toISOString(),
+        elapsed_ms: prev?.elapsed_ms ?? 0,
+        status: 'paused',
+        paused_at: nowTs.toISOString(),
+      });
+      await pool.query(
+        `UPDATE issues SET dept_sla_log=$1::jsonb, dept_sla_started_at=NOW() WHERE ${issueKey ? 'key=$2' : 'id=$2'}`,
+        [JSON.stringify(log), issueKey || issueId]
+      );
+      if (!prev || prev.status !== 'paused') await logSlaHistory(issueKey, issueId, `${PRESALES_MEETING_PAUSE_LABEL} — ${dept}`);
+      return;
+    }
     log[dept] = {
       ...(log[dept] || {}),
       started_at: nowTs.toISOString(),
@@ -4490,6 +4551,8 @@ async function computeSLAInstancesPure(issue: any, allPolicies: any[], isNotifie
             ? 'Starts when acknowledged'
             : isFutureEventStatus(deptMapGet((issue as any).dept_statuses || {}, issueDept)?.name)
             ? 'Paused — Future Event'
+            : isPresalesMeetingType((issue as any).type)
+            ? 'Paused — picked up (Demo / Technical Discussions / POC)'
             : 'SLA paused')
         : null;
       const isPaused = presalesFrozen || (!isResolved && pauseStatuses.includes(currentStatusName));
@@ -9196,6 +9259,19 @@ async function _handleJiraPgApi(
     // counts for `total`. Opt-in, so other list views don't pay for it.
     const wantProductCounts = url.searchParams.get('productTypeCounts') === '1';
     let productTypeCounts: ProductTypeCounts | null = null;
+    // Same idea for the Infra queue: how many of the whole result fall under
+    // each Infra Issue Type (key '' = not set). Filled next to every
+    // productTypeCounts computation below, from the same rows.
+    const wantInfraCounts = url.searchParams.get('infraIssueTypeCounts') === '1';
+    let infraIssueTypeCounts: Record<string, number> | null = null;
+    const tallyInfraTypes = (rows: Array<[string | null | undefined, number]>): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const [t, n] of rows) {
+        const k = String(t ?? '').trim();
+        out[k] = (out[k] || 0) + Number(n || 0);
+      }
+      return out;
+    };
     // Safety ceiling only -- the actual candidate-set size fetched below is
     // whichever is SMALLER of this and the real matching-row count (see the
     // `Math.min(..., SLA_PREFILTER_CAP)` call sites). A fixed 5000 silently
@@ -9681,6 +9757,10 @@ async function _handleJiraPgApi(
           ? db.issue.groupBy({ by: ['productType'], where: where as any, _count: { _all: true } })
               .catch((e: any) => { console.error('[product type counts failed]', e?.message || e); return null; })
           : null;
+        const infraGroups = wantInfraCounts
+          ? db.issue.groupBy({ by: ['infraIssueType'], where: where as any, _count: { _all: true } })
+              .catch((e: any) => { console.error('[infra issue type counts failed]', e?.message || e); return null; })
+          : null;
         [total, issues] = await Promise.all([
           db.issue.count({ where: where as any }),
           db.issue.findMany({
@@ -9713,6 +9793,8 @@ async function _handleJiraPgApi(
         ]);
         const groups = productGroups ? await productGroups : null;
         if (groups) productTypeCounts = bucketProductTypes(groups.map((g: any) => [g.productType, g._count._all]));
+        const infraRows = infraGroups ? await infraGroups : null;
+        if (infraRows) infraIssueTypeCounts = tallyInfraTypes(infraRows.map((g: any) => [g.infraIssueType, g._count._all]));
       }
 
       try {
@@ -11082,6 +11164,20 @@ async function _handleJiraPgApi(
           ).catch((e) => { console.error('[product type counts failed]', e?.message || e); return null; });
           if (groups) productTypeCounts = bucketProductTypes(groups.rows.map((r) => [r.pt, r.cnt]));
         }
+        if (wantInfraCounts && !needsSlaPrefilter) {
+          const infraRows = await pool.query<{ t: string | null; cnt: number }>(
+            `SELECT i."infraIssueType" AS t, COUNT(*)::int AS cnt
+             FROM issues i
+             LEFT JOIN statuses s ON i."statusId" = s.id
+             WHERE i."spaceId" = ANY($1::text[])
+               AND ${deptDeptMatchSql}
+             ${deptSearchClause}
+             ${deptExtraSql}
+             GROUP BY i."infraIssueType"`,
+            countParams
+          ).catch((e) => { console.error('[infra issue type counts failed]', e?.message || e); return null; });
+          if (infraRows) infraIssueTypeCounts = tallyInfraTypes(infraRows.rows.map((r) => [r.t, r.cnt]));
+        }
       } catch (err) { console.error('[dept count query failed]', err); deptCandidateCount = 0; }
       // placeholder when SLA-prefiltering -- corrected after breach filtering below
       deptTotal = needsSlaPrefilter ? 0 : deptCandidateCount;
@@ -11179,6 +11275,13 @@ async function _handleJiraPgApi(
                   .then((r) => r.rows, (e) => { console.error('[product type counts failed]', e?.message || e); return null; })
               : [];
             if (groups) productTypeCounts = bucketProductTypes(groups.map((r: any) => [r.pt, r.cnt]));
+          }
+          if (wantInfraCounts) {
+            const infraRows = matchingIds.length
+              ? await pool.query(`SELECT "infraIssueType" AS t, COUNT(*)::int AS cnt FROM issues WHERE id = ANY($1::text[]) GROUP BY "infraIssueType"`, [matchingIds])
+                  .then((r) => r.rows, (e) => { console.error('[infra issue type counts failed]', e?.message || e); return null; })
+              : [];
+            if (infraRows) infraIssueTypeCounts = tallyInfraTypes(infraRows.map((r: any) => [r.t, r.cnt]));
           }
           const sliceStart = (page - 1) * limit;
           const pageIds = matchingIds.slice(sliceStart, sliceStart + limit);
@@ -11679,6 +11782,7 @@ async function _handleJiraPgApi(
         } else {
           deptTotal = enrichedIssues.length;
           if (wantProductCounts) productTypeCounts = bucketProductTypes(enrichedIssues.map((i: any) => [i.productType, 1]));
+          if (wantInfraCounts) infraIssueTypeCounts = tallyInfraTypes(enrichedIssues.map((i: any) => [i.infraIssueType, 1]));
           const sliceStart = (page - 1) * limit;
           enrichedIssues = enrichedIssues.slice(sliceStart, sliceStart + limit);
         }
@@ -11811,6 +11915,7 @@ async function _handleJiraPgApi(
       page,
       totalPages: Math.max(1, Math.ceil(deptTotal / limit)),
       ...(productTypeCounts ? { productTypeCounts } : {}),
+      ...(infraIssueTypeCounts ? { infraIssueTypeCounts } : {}),
     });
   }
 
@@ -12063,6 +12168,17 @@ async function _handleJiraPgApi(
         || sp.statuses.find((x) => x.name.toLowerCase() === 'todo')
         || sp.statuses.find((x) => x.category === 'todo')
         || sp.statuses[0];
+    }
+
+    // Pre-Sales-Team rule, same as on a status change: a ticket can only be
+    // created straight into Future Event when it is a Pre-Sales-Team Demo /
+    // Technical Discussions / POC ticket.
+    const createStatusName = matchedQueueStatus?.name || st?.name;
+    if (isFutureEventStatus(createStatusName) || isDuplicateEventStatus(createStatusName)) {
+      const createType = String(body.type || '').toLowerCase();
+      if (!isPresalesDept(String(body.department || '')) || !FUTURE_EVENT_TYPES.has(createType)) {
+        return json({ error: `${isFutureEventStatus(createStatusName) ? 'Future Event' : 'Duplicate Event'} is only available for Demo, Technical Discussions and POC tickets in Pre-Sales-Team.` }, 400);
+      }
     }
 
     // Resolve reporter and assignee from email in parallel
@@ -12334,6 +12450,11 @@ async function _handleJiraPgApi(
             emailPresalesTeamNewTicket(issue.id);
           } else {
             await startDeptSLA(null, issue.id, deptToSet);
+            // Created straight into Future Event: the clock waits, exactly as
+            // if the ticket had been moved there (resumes on In Progress).
+            if (isPresalesDept(deptToSet) && isFutureEventStatus(initStatus?.name)) {
+              await pauseDeptSLA(null, issue.id, deptToSet, 'SLA paused (Future Event)');
+            }
           }
         } else {
           await pool.query(
@@ -14314,6 +14435,20 @@ async function _handleJiraPgApi(
       return json({ success: true, autoReopened: false });
     }
 
+    // Pre-Sales-Team: a ticket sitting in Future Event can't be switched to a
+    // work type that doesn't allow Future Event -- its clock would stay
+    // paused under a status that no longer applies. Move it to In Progress
+    // first (or change the status in the same request).
+    if (body.type !== undefined && String(body.type || '').toLowerCase() !== String(issue.type || '').toLowerCase()
+        && !FUTURE_EVENT_TYPES.has(String(body.type || '').toLowerCase())
+        && !(body.queueStatusId && !isFutureEventStatus(String(body.queueStatusName || '')))) {
+      const feRow = await pool.query(`SELECT current_department, dept_statuses FROM issues WHERE key=$1 LIMIT 1`, [key]);
+      const feDept: string = feRow.rows[0]?.current_department;
+      if (isPresalesDept(feDept) && isFutureEventStatus(deptMapGet(feRow.rows[0]?.dept_statuses || {}, feDept)?.name)) {
+        return json({ error: 'This ticket is in Future Event, which is only for Demo, Technical Discussions and POC. Move it to In Progress before changing the work type.' }, 400);
+      }
+    }
+
     if (body.queueStatusId) {
       try {
         const qRow = await pool.query(`SELECT current_department, dept_statuses, COALESCE(original_dept, current_department) AS origin_dept FROM issues WHERE key=$1 LIMIT 1`, [key]);
@@ -14323,10 +14458,11 @@ async function _handleJiraPgApi(
         // Future Event only for Demo / Technical Discussions / POC. (Dev used
         // to be limited to routing a Pre-Sales request back; it now gets its
         // normal statuses like any other queue.)
-        if (isFutureEventStatus(pickedName)) {
+        // Duplicate Event follows the same rule, by request.
+        if (isFutureEventStatus(pickedName) || isDuplicateEventStatus(pickedName)) {
           const effectiveType = String(body.type ?? issue.type ?? '').toLowerCase();
           if (!isPresalesDept(dept) || !FUTURE_EVENT_TYPES.has(effectiveType)) {
-            return json({ error: 'Future Event is only available for Demo, Technical Discussions and POC tickets in Pre-Sales-Team.' }, 400);
+            return json({ error: `${isFutureEventStatus(pickedName) ? 'Future Event' : 'Duplicate Event'} is only available for Demo, Technical Discussions and POC tickets in Pre-Sales-Team.` }, 400);
           }
         }
         // Guard against a stale-department race. The frontend built
@@ -15251,6 +15387,18 @@ async function _handleJiraPgApi(
     // own fresh value), so one read covers all three.
     const currentDeptRow = await pool.query(`SELECT current_department FROM issues WHERE id = $1`, [issue.id]).catch(() => null);
     const currentDeptForNotif: string | null = currentDeptRow?.rows[0]?.current_department || null;
+
+    // Pre-Sales-Team Demo / Technical Discussions / POC: assigning the ticket
+    // to someone by hand acknowledges it and keeps its clock paused. Only a
+    // person's own assignment counts (not background jobs), and not on a
+    // ticket that is already closed.
+    if (
+      assigneeChangedForNotif && updated.assigneeId && !isInternalJob &&
+      isPresalesDept(currentDeptForNotif) &&
+      (issue.space?.statuses ?? []).find((s: any) => s.id === updated.statusId)?.category !== 'done'
+    ) {
+      await applyPresalesAssignHook(issue.id, currentDeptForNotif as string, userId);
+    }
 
     // Status changed?
     if (statusChangedForNotif) {

@@ -469,8 +469,10 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // shape as skipsProjectManager above, just for this one field: QA's own
   // tickets don't fit the "what kind of problem" categories this field
   // offers, regardless of which board the QA queue lives on.
+  // Pre-Sales-Team is exempt too, by request: its work type already says
+  // what the ticket is about.
   const ticketCategoryRequired = !OPTIONAL_TICKET_CATEGORY_SPACE_KEYS.has(selectedSpaceKey.toUpperCase())
-    && form.department.trim().toLowerCase() !== 'qa';
+    && !['qa', 'pre-sales', 'pre-sales-team'].includes(form.department.trim().toLowerCase());
   const showMigrationFields = !NON_MIGRATION_SPACE_KEYS.has(selectedSpaceKey.toUpperCase());
 
   // Narrow the Status dropdown to the selected queue's own status list, same
@@ -486,18 +488,26 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
     // and a department must be chosen before the ticket can be created
     // anyway. Only spaces with no department concept at all fall back to
     // the space's full list, since there's no queue context to narrow by.
-    const nextStatuses = selectedQueue?.queueStatuses?.length
+    const queueStatusList = selectedQueue?.queueStatuses?.length
       ? selectedQueue.queueStatuses
       : selectedQueue || hasDeptQueues
       ? DEFAULT_QUEUE_STATUSES
       : baseStatuses;
+    // Pre-Sales-Team rule (also enforced server-side): Future Event and
+    // Duplicate Event only for Demo / Technical Discussions / POC, same as
+    // the ticket page's picker.
+    const meetingStatusesAllowed = form.department.trim().toLowerCase() === 'pre-sales-team'
+      && ['demo', 'technical_discussion', 'poc'].includes(String(form.type || '').toLowerCase());
+    const nextStatuses = meetingStatusesAllowed
+      ? queueStatusList
+      : queueStatusList.filter(s => !['future event', 'duplicate event'].includes(String(s.name || '').trim().toLowerCase()));
     setSpaceStatuses(nextStatuses);
     // If the currently-selected status isn't valid for this queue, clear it
     // so the "Set default status" effect below picks a valid one.
     if (form.statusId && !nextStatuses.some(s => s.id === form.statusId)) {
       setForm(f => ({ ...f, statusId: '' }));
     }
-  }, [selectedQueue, baseStatuses, hasDeptQueues]);
+  }, [selectedQueue, baseStatuses, hasDeptQueues, form.type, form.department]);
 
   // Assignee options — only members with access to the selected queue (its
   // memberIds, minus anyone suspended from it), not every member of the whole

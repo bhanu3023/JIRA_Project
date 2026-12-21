@@ -18,7 +18,10 @@ export const PRESALES_WORK_TYPE_LABELS: Record<string, string> = {
   internal_presales_request: 'Internal Presales Requests',
 };
 
-// Future Event (waiting on a scheduled meeting) only makes sense for these.
+// The "meeting" work types. Future Event (waiting on a scheduled meeting) and
+// Duplicate Event are only offered for these, and once one of these tickets
+// is picked up (assigned or moved out of Open) its resolution clock stays
+// paused -- see applyPresalesAssignHook in jira-pg-api.ts.
 export const FUTURE_EVENT_TYPES = new Set(['demo', 'technical_discussion', 'poc']);
 export const isFutureEventStatus = (name: string | null | undefined) =>
   String(name || '').trim().toLowerCase() === 'future event';

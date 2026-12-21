@@ -1179,6 +1179,11 @@ export default function FiltersPage() {
   const [total, setTotal]     = useState(0);
   // Product Type split of all `total` matches (not just this page).
   const [productCounts, setProductCounts] = useState<Record<string, number> | null>(null);
+  // Infra Issue Type split of all `total` matches, only while Queue is Infra
+  // (key '' = no Infra Issue Type set). Shown as chips and inside the Infra
+  // Issue Type filter's options.
+  const [infraCounts, setInfraCounts] = useState<Record<string, number> | null>(null);
+  const isInfraQueue = selQueue.trim().toLowerCase() === 'infra';
   // 1000, not 100 -- by request, a normal filtered view (hundreds of
   // matches) should show entirely on one screen with no clicking through
   // pages at all. This page used to fetch page=1/limit=100 unconditionally
@@ -1638,18 +1643,20 @@ export default function FiltersPage() {
           // issue objects with nested status/assignee/reporter), which is what made this
           // page take multiple seconds to load. 100 keeps a generous browsing window
           // while cutting the payload by ~90%.
-          const params = { ...buildFilterParams(), page: String(page), limit: String(PAGE_SIZE), productTypeCounts: '1' };
-          const { issues: list, total: tot, productTypeCounts } = await api.getIssues(params);
+          const params: Record<string, string> = { ...buildFilterParams(), page: String(page), limit: String(PAGE_SIZE), productTypeCounts: '1' };
+          if (isInfraQueue) params.infraIssueTypeCounts = '1';
+          const { issues: list, total: tot, productTypeCounts, infraIssueTypeCounts } = await api.getIssues(params);
           if (cancelled) return;
           setIssues(list as any[]);
           setTotal(tot);
           setProductCounts(productTypeCounts ?? null);
-        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); } }
+          setInfraCounts(isInfraQueue ? (infraIssueTypeCounts ?? null) : null);
+        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); setInfraCounts(null); } }
         if (!cancelled) setLoadingIssues(false);
       })();
     }, 150);
     return () => { cancelled = true; if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [buildFilterParams, page]);
+  }, [buildFilterParams, page, isInfraQueue]);
 
   // fetchIssues returns a cancel function -- without wiring it up as this
   // effect's own cleanup, firing filter clicks in quick succession could
@@ -2484,7 +2491,12 @@ export default function FiltersPage() {
               <div className="flex items-center gap-1">
                 <DropBtn
                   label="Infra Issue Type"
-                  options={INFRA_ISSUE_TYPES.map(v => ({ value: v, label: v }))}
+                  options={INFRA_ISSUE_TYPES.map(v => ({
+                    value: v,
+                    // Queue: Infra -- each option carries how many of the
+                    // current results have that Infra Issue Type.
+                    label: infraCounts ? `${v} (${(infraCounts[v] || 0).toLocaleString()})` : v,
+                  }))}
                   selected={selInfraIssueType}
                   onChange={setSelInfraIssueType}
                 />
@@ -2632,7 +2644,46 @@ export default function FiltersPage() {
                 exactly the tickets counted under that chip (see
                 selProductTypeBucket / productTypeBucketSql). Clicking the
                 active chip again clears it back to the full total. */}
-            {!loadingIssues && productCounts && total > 0 && (
+            {/* Queue: Infra -- the Product Type split means little here
+                (almost everything is "No product type"), so show the split
+                by Infra Issue Type instead, biggest first. Clicking a chip
+                filters by that type (and opens the Infra Issue Type filter
+                so it's visible); clicking it again clears it. */}
+            {!loadingIssues && isInfraQueue && infraCounts && total > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {Object.entries(infraCounts)
+                  .filter(([, n]) => n > 0)
+                  .sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : b[1] - a[1]))
+                  .map(([k, n]) => {
+                    const active = k !== '' && selInfraIssueType.length === 1 && selInfraIssueType[0] === k;
+                    return (
+                      <button
+                        key={k || '__none'}
+                        disabled={k === ''}
+                        onClick={() => {
+                          if (active) { setSelInfraIssueType([]); return; }
+                          setSelInfraIssueType([k]);
+                          setActiveExtras((prev) => (prev.includes('infraIssueType') ? prev : [...prev, 'infraIssueType']));
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] transition-colors',
+                          active ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-gray-200 bg-white text-gray-600',
+                          k === '' ? 'cursor-default' : 'hover:bg-gray-50',
+                        )}
+                      >
+                        {k || 'No infra issue type'}
+                        <span className={cn('font-semibold', active ? 'text-blue-800' : 'text-gray-800')}>{n.toLocaleString()}</span>
+                      </button>
+                    );
+                  })}
+                {selInfraIssueType.length > 0 && (
+                  <button onClick={() => setSelInfraIssueType([])} className="text-[11px] text-gray-400 hover:text-red-500">
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+            {!loadingIssues && !isInfraQueue && productCounts && total > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {([
                   ['content', 'Content'], ['message', 'Message'], ['email', 'Email'],

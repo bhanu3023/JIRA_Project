@@ -775,7 +775,7 @@ export default function IssueDetailPage() {
       const presalesAllowed = (s: any) => {
         const n = String(s?.name || '').trim().toLowerCase();
         if (s?.id && s.id === currentDeptStatusId) return true;
-        if (n === 'future event' && !(deptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(issueTypeLower))) return false;
+        if ((n === 'future event' || n === 'duplicate event') && !(deptLower === 'pre-sales-team' && ['demo', 'technical_discussion', 'poc'].includes(issueTypeLower))) return false;
         return true;
       };
       const applyStatuses = (list: any[]) => {
