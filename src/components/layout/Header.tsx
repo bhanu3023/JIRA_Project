@@ -501,6 +501,17 @@ export default function Header() {
                   >
                     <User size={15} className="text-blue-600" /> Profile
                   </Link>
+                  {/* Non-admins have no gear button; this is their way to their own
+                      notification settings and API tokens. */}
+                  {!PRIVILEGED_ROLES.includes(user?.role || '') && (
+                    <Link
+                      href="/settings"
+                      onClick={() => setShowUserMenu(false)}
+                      className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] text-gray-800 transition-colors hover:bg-gray-50"
+                    >
+                      <Settings size={15} className="text-blue-600" /> Settings &amp; notifications
+                    </Link>
+                  )}
                 </div>
                 {mounted && (
                   <div className="border-t border-gray-200 px-4 py-3">
