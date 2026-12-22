@@ -395,6 +395,12 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // Keyed by field id since the set of custom fields is dynamic per space.
   const [customFieldErrors, setCustomFieldErrors] = useState<Record<string, boolean>>({});
   const [error, setError]               = useState('');
+  // Ticket was created but some custom fields failed to save -- keep the
+  // modal open to say so; Continue/close then hands the ticket to onCreated.
+  const [postCreateWarning, setPostCreateWarning] = useState<{ issue: any; text: string } | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const leftPanelRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading]           = useState(false);
   const [uploading, setUploading]       = useState(false);
   const [infoBannerVisible, setInfoBannerVisible] = useState(true);
@@ -571,6 +577,9 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    // Already created (with a field warning): never create a second copy.
+    if (postCreateWarning) { onCreated(postCreateWarning.issue); return; }
+    if (loading) return;
 
     const missingSummary        = !form.summary.trim();
     // Only require a queue when this space actually has queues to pick from
@@ -606,6 +615,19 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
         ...missingCustomFields.map((cf: any) => cf.name),
       ].filter(Boolean);
       setError(`Please fill in the required field${missingLabels.length > 1 ? 's' : ''}: ${missingLabels.join(', ')}`);
+      // After the red states render: bring the first invalid field into view and focus it.
+      setTimeout(() => {
+        const root = modalRef.current;
+        if (!root) return;
+        const firstInvalid = root.querySelector<HTMLElement>('.border-red-400, .border-red-300, .ring-red-300');
+        if (!firstInvalid || !leftPanelRef.current?.contains(firstInvalid)) leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        if (!firstInvalid) return;
+        firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const focusable = firstInvalid.matches('input, select, textarea, button')
+          ? firstInvalid
+          : firstInvalid.querySelector<HTMLElement>('input, select, textarea, button');
+        focusable?.focus({ preventScroll: true });
+      }, 0);
       return;
     }
     if (uploading || migrationUploading.some(Boolean)) { setError('Please wait for attachments to finish uploading before creating.'); return; }
@@ -648,13 +670,25 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
           ? { department: initialDept }
           : {}),
       });
-      // Save custom field values
+      // Save custom field values -- count failures instead of swallowing them.
+      const failedFields: string[] = [];
       if (newIssue?.id) {
         await Promise.all(
           Object.entries(customFieldValues)
             .filter(([, v]) => v)
-            .map(([fieldId, value]) => api.setCustomFieldValue(newIssue.id, fieldId, value).catch(() => {}))
+            .map(([fieldId, value]) => api.setCustomFieldValue(newIssue.id, fieldId, value).catch(() => {
+              failedFields.push(createIssueFields.find((f: any) => f.id === fieldId)?.name || fieldId);
+            }))
         );
+      }
+      if (failedFields.length > 0) {
+        const key = newIssue?.cfKey ?? newIssue?.key ?? 'The ticket';
+        setPostCreateWarning({
+          issue: newIssue,
+          text: `Ticket ${key} created, but ${failedFields.length} field${failedFields.length > 1 ? 's were' : ' was'} not saved: ${failedFields.join(', ')}. Open the ticket to fill ${failedFields.length > 1 ? 'them' : 'it'} in.`,
+        });
+        leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
       }
       onCreated(newIssue);
     } catch (err: any) {
@@ -718,6 +752,19 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queueOptions.join('|'), form.department]);
 
+  // X / Cancel: ask before throwing away typed content; after a create-with-warning, hand the ticket over.
+  const typedDescription = form.description === MIGRATION_DESCRIPTION_TEMPLATE_HTML ? '' : String(form.description || '');
+  const hasTypedContent = !!form.summary.trim()
+    || !!typedDescription.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim()
+    || /<img\b/i.test(typedDescription)
+    || migrationSections.some(s => !!String(s || '').replace(/<[^>]*>/g, '').trim());
+  const requestClose = () => {
+    if (postCreateWarning) { onCreated(postCreateWarning.issue); return; }
+    if (loading) return;
+    if (hasTypedContent) { setConfirmDiscard(true); return; }
+    onClose();
+  };
+
   const categoryOrder: Record<string, number> = { todo: 0, in_progress: 1, done: 3 };
   const sortedStatuses = [...spaceStatuses].sort((a, b) => {
     const ac = (a as any).category as string | undefined;
@@ -726,10 +773,15 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
     const bo = bc !== undefined ? (categoryOrder[bc] ?? 2) : 2;
     return ao - bo;
   });
+  // A new ticket starts in a to-do status; keep the current pick listed even if it isn't one.
+  const statusOptions = (() => {
+    if (!sortedStatuses.some(s => (s as any).category === 'todo')) return sortedStatuses;
+    return sortedStatuses.filter(s => (s as any).category === 'todo' || s.id === form.statusId);
+  })();
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl w-full max-w-[960px] max-h-[92vh] flex flex-col shadow-2xl">
+      <div ref={modalRef} className="bg-white rounded-xl w-full max-w-[960px] max-h-[92vh] flex flex-col shadow-2xl">
 
         {/* ── Header ── */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
@@ -748,7 +800,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
             )}
           </div>
           <div className="flex items-center gap-0.5">
-            <button onClick={onClose} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors"><X size={15} /></button>
+            <button onClick={requestClose} title="Close" aria-label="Close" className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors"><X size={15} /></button>
           </div>
         </div>
 
@@ -756,11 +808,17 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
         <div className="flex-1 overflow-hidden flex min-h-0">
 
           {/* Left panel — summary + description */}
-          <div className="flex-1 overflow-y-auto px-6 py-5 border-r border-gray-100">
+          <div ref={leftPanelRef} className="flex-1 overflow-y-auto px-6 py-5 border-r border-gray-100">
             {error && (
               <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm mb-4">
                 <AlertCircle size={14} className="flex-shrink-0" />
                 {error}
+              </div>
+            )}
+            {postCreateWarning && (
+              <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded-md text-sm mb-4">
+                <AlertCircle size={14} className="flex-shrink-0" />
+                {postCreateWarning.text}
               </div>
             )}
 
@@ -773,7 +831,6 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                 type="text"
                 value={form.summary}
                 onChange={e => update('summary', e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleSubmit(); }}
                 className={`w-full px-3 py-2.5 border rounded-lg text-[13px] focus:outline-none focus:ring-2 placeholder-gray-400 ${
                   summaryError
                     ? 'border-red-400 focus:ring-red-300 bg-red-50'
@@ -790,9 +847,6 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
               )}
               {similarLoading && (
                 <p className="text-[12px] text-gray-400 mt-1.5">Checking for similar tickets…</p>
-              )}
-              {!similarLoading && similarSearched && similarIssues.length === 0 && (
-                <p className="text-[12px] text-gray-400 mt-1.5">No related ticket found for this issue.</p>
               )}
               {!similarLoading && similarIssues.length > 0 && (
                 <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 overflow-hidden">
@@ -1049,7 +1103,17 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                     <label className="block text-[13px] font-semibold text-gray-700 mb-1.5">
                       {cf.name} {cf.required && <span className="text-red-500">*</span>}
                     </label>
-                    {(cf.fieldType === 'select' || cf.fieldType === 'select-multi' || cf.fieldType === 'Select List (single choice)' || cf.fieldType === 'Select List (multiple choices)') && Array.isArray(cf.options) && cf.options.length > 0 ? (
+                    {(cf.fieldType === 'select-multi' || cf.fieldType === 'Select List (multiple choices)') && Array.isArray(cf.options) && cf.options.length > 0 ? (
+                      /* Multiple choice: pick several, stored comma-separated like the ticket page does. */
+                      <div className={cfHasErr ? 'rounded-lg ring-2 ring-red-300' : ''}>
+                        <MultiSelectDropdown
+                          value={String(customFieldValues[cf.id] || '').split(',').map(s => s.trim()).filter(Boolean)}
+                          onChange={(v: string[]) => setCfValue(v.join(', '))}
+                          options={cf.options}
+                          placeholder="Select…"
+                        />
+                      </div>
+                    ) : (cf.fieldType === 'select' || cf.fieldType === 'Select List (single choice)') && Array.isArray(cf.options) && cf.options.length > 0 ? (
                       <div className="relative">
                         <select
                           value={customFieldValues[cf.id] || ''}
@@ -1195,7 +1259,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                   onChange={e => update('statusId', e.target.value)}
                   className="w-full px-3 pr-7 py-1.5 bg-white border border-gray-200 rounded-lg text-[12px] appearance-none cursor-pointer hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  {sortedStatuses.map(s => (
+                  {statusOptions.map(s => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </select>
@@ -1312,20 +1376,29 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
         {/* ── Footer ── */}
         <div className="flex items-center justify-end px-6 py-3.5 border-t border-gray-200 bg-white rounded-b-xl">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-1.5 text-[13px] font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
-            >
-              Cancel
-            </button>
+            {confirmDiscard && !postCreateWarning && (
+              <span className="flex items-center gap-2 text-[13px] mr-2">
+                <span className="text-gray-700">Discard this ticket?</span>
+                <button type="button" onClick={onClose} className="font-semibold text-red-600 hover:underline">Yes</button>
+                <button type="button" onClick={() => setConfirmDiscard(false)} className="text-gray-500 hover:underline">No</button>
+              </span>
+            )}
+            {!postCreateWarning && (
+              <button
+                type="button"
+                onClick={requestClose}
+                className="px-4 py-1.5 text-[13px] font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+              >
+                Cancel
+              </button>
+            )}
             <button
               onClick={handleSubmit}
               disabled={loading || uploading}
               title={uploading ? 'Waiting for attachments to finish uploading…' : undefined}
               className="px-6 py-1.5 text-[13px] font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              {loading ? 'Creating…' : uploading ? 'Uploading…' : 'Create'}
+              {postCreateWarning ? 'Continue' : loading ? 'Creating…' : uploading ? 'Uploading…' : 'Create'}
             </button>
           </div>
         </div>

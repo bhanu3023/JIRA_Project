@@ -132,6 +132,23 @@ function parseCsv(text: string): string[][] {
   return rows.filter(r => !(r.length === 1 && r[0] === ''));
 }
 
+// Friendly names for raw field keys shown in the History tab.
+const HISTORY_FIELD_LABELS: Record<string, string> = {
+  status: 'Status', current_department: 'Department', currentDepartment: 'Department', department: 'Department',
+  assigneeId: 'Assignee', assignee: 'Assignee', assignee_id: 'Assignee', reporterId: 'Reporter', reporter: 'Reporter',
+  priority: 'Priority', type: 'Type', dueDate: 'Due date', due_date: 'Due date', summary: 'Summary',
+  description: 'Description', labels: 'Labels', rootCause: 'Root cause', fixDescription: 'Fix description',
+  productType: 'Product type', customerName: 'Customer name', clientName: 'Client name',
+  projectManager: 'Project manager', ticketCategory: 'Ticket category', combination: 'Combination',
+  parentKey: 'Parent', sanityBugType: 'Sanity bug type', attachment: 'Attachment', link: 'Link',
+};
+function historyFieldLabel(field?: string | null): string {
+  if (!field) return '';
+  if (HISTORY_FIELD_LABELS[field]) return HISTORY_FIELD_LABELS[field];
+  const words = field.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function stripHtmlToText(html: string): string {
   if (typeof document === 'undefined') return html.replace(/<[^>]*>/g, '');
   // DOMParser builds an inert document: unlike innerHTML on an element of
@@ -374,6 +391,35 @@ export default function IssueDetailPage() {
   const [subtaskAssigneeId, setSubtaskAssigneeId] = useState<string | null>(null);
   const [subtaskSaving, setSubtaskSaving] = useState(false);
   const [subtaskPriorityOpen, setSubtaskPriorityOpen] = useState(false);
+  const [subtaskError, setSubtaskError] = useState('');
+
+  // Inline replacements for native alert()/confirm()/prompt() on this page.
+  // pageMsg is a short bar under the top bar (auto-clears).
+  const [pageMsg, setPageMsg] = useState<{ text: string; tone: 'error' | 'info' } | null>(null);
+  const pageMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showPageMsg = (text: string, tone: 'error' | 'info' = 'error') => {
+    if (pageMsgTimerRef.current) clearTimeout(pageMsgTimerRef.current);
+    setPageMsg({ text, tone });
+    pageMsgTimerRef.current = setTimeout(() => setPageMsg(null), 8000);
+  };
+  const [replyError, setReplyError] = useState('');
+  const [commentError, setCommentError] = useState('');
+  const [descriptionError, setDescriptionError] = useState('');
+  const [customFieldSaveError, setCustomFieldSaveError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [attachUploadError, setAttachUploadError] = useState('');
+  const [commentDeleteError, setCommentDeleteError] = useState<{ id: string; msg: string } | null>(null);
+  const [deletingCommentBusy, setDeletingCommentBusy] = useState(false);
+  const [pendingUnlinkId, setPendingUnlinkId] = useState<string | null>(null);
+  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState('');
+  const [linkSearchDone, setLinkSearchDone] = useState(false);
+  const [pendingWorklogDeleteId, setPendingWorklogDeleteId] = useState<string | null>(null);
+  const [worklogDeleteError, setWorklogDeleteError] = useState('');
+  // SLA waiver: inline reason input (waive) or confirm (remove) instead of prompt()/confirm().
+  const [slaWaiverPending, setSlaWaiverPending] = useState<{ policyId: string; waive: boolean } | null>(null);
+  const [slaWaiverReason, setSlaWaiverReason] = useState('');
+  const [slaWaiverError, setSlaWaiverError] = useState('');
 
   // Sanity tickets: every subtask is a sanity bug and must say whether it
   // blocks QA's testing (Blocker pauses the parent's Sanity QA clock).
@@ -382,11 +428,13 @@ export default function IssueDetailPage() {
     && isSanityCategory((currentIssue as any).ticketCategory);
 
   const handleCreateSubtask = async () => {
+    if (subtaskSaving) return;
     if (!subtaskSummary.trim() || !currentIssue) return;
     if (parentIsSanity && !subtaskBugType) {
-      alert('Choose a Sanity Bug Type (Blocker or Non-Blocker) for this subtask.');
+      setSubtaskError('Choose a Sanity Bug Type (Blocker or Non-Blocker) for this subtask.');
       return;
     }
+    setSubtaskError('');
     setSubtaskSaving(true);
     try {
       await api.createIssue({
@@ -421,7 +469,7 @@ export default function IssueDetailPage() {
       await loadIssue(issueKey);
     } catch (err: any) {
       console.error('Create subtask failed:', err);
-      alert('Failed to create subtask: ' + (err?.message || 'Unknown error'));
+      setSubtaskError('Subtask not created: ' + (err?.message || 'Unknown error'));
     }
     finally { setSubtaskSaving(false); }
   };
@@ -470,7 +518,7 @@ export default function IssueDetailPage() {
   // Search box for multiselect custom fields (Combination has 70+ options,
   // Client Name has 90+) — reset whenever a different field opens for editing.
   const [customFieldSearch, setCustomFieldSearch] = useState('');
-  useEffect(() => { setCustomFieldSearch(''); }, [editingCustomField]);
+  useEffect(() => { setCustomFieldSearch(''); setCustomFieldSaveError(''); }, [editingCustomField]);
   // "Other" mode for select-type custom fields that opt in via allowOther
   // (currently just Infra Issue Type) -- tracked separately from
   // customFieldEditValue so the <select> can show "Other" selected while
@@ -698,13 +746,15 @@ export default function IssueDetailPage() {
     }
   };
 
+  // Confirmation happens inline (pendingWorklogDeleteId) before this runs.
   const handleDeleteWorklog = async (id: string) => {
-    if (!confirm('Delete this worklog entry?')) return;
+    setWorklogDeleteError('');
     try {
       await api.deleteWorklog(id);
+      setPendingWorklogDeleteId(null);
       loadWorklogs();
     } catch (e: any) {
-      alert(e?.message || 'Failed to delete worklog entry.');
+      setWorklogDeleteError(e?.message || 'Failed to delete worklog entry.');
     }
   };
 
@@ -1148,9 +1198,11 @@ export default function IssueDetailPage() {
     // the embedded-image upload actually finished. Guard here too, matching
     // handleSaveEditComment's own existing isUploadingEditComment check.
     if (!replyText.trim() || submittingReply || isUploadingReply) return;
-    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(replyText)) { alert('An image is still uploading — wait for it to finish before sending.'); return; }
+    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(replyText)) { setReplyError('An image is still uploading — wait for it to finish before sending.'); return; }
+    setReplyError('');
     setSubmittingReply(true);
     const textToSubmit = replyText;
+    const replyParentId = replyingToCommentId;
     const tempId = `opt-${Date.now()}`;
     setReplyText('');
     setReplyingToCommentId(null);
@@ -1184,6 +1236,10 @@ export default function IssueDetailPage() {
             ? { ...s.currentIssue, comments: (s.currentIssue.comments || []).filter((c: any) => c.id !== tempId) }
             : s.currentIssue,
         }));
+        // Give the typed reply back and reopen the box so nothing is lost.
+        setReplyText(textToSubmit);
+        setReplyingToCommentId(replyParentId);
+        setReplyError('Reply not saved — check your connection and click Save again.');
       }
     }
     finally { setSubmittingReply(false); }
@@ -1194,7 +1250,8 @@ export default function IssueDetailPage() {
     // see handleSubmitReply's own comment for why relying solely on the
     // Save button's disabled={isUploadingComment} wasn't enough in practice.
     if (!commentText.trim() || submittingComment || isUploadingComment) return;
-    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(commentText)) { alert('An image is still uploading — wait for it to finish before saving.'); return; }
+    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(commentText)) { setCommentError('An image is still uploading — wait for it to finish before saving.'); return; }
+    setCommentError('');
     setSubmittingComment(true);
     const textToSubmit = commentText;
     const tempId = `opt-${Date.now()}`;
@@ -1233,6 +1290,7 @@ export default function IssueDetailPage() {
       if (!err?.message?.includes('Duplicate comment')) {
         console.error(err);
         setCommentText(textToSubmit); // restore text on non-duplicate failures
+        setCommentError('Comment not saved — check your connection and click Save again.');
         useStore.setState((s) => ({
           currentIssue: s.currentIssue
             ? { ...s.currentIssue, comments: (s.currentIssue.comments || []).filter((c: any) => c.id !== tempId) }
@@ -1321,27 +1379,34 @@ export default function IssueDetailPage() {
       useStore.setState(s => ({
         currentIssue: s.currentIssue ? { ...s.currentIssue, [field]: prevValue, ...prevDisplay } as any : s.currentIssue,
       }));
-      onError?.(err);
+      // Default: say so visibly instead of silently reverting.
+      if (onError) onError(err);
+      else showPageMsg(`Change not saved: ${(err as any)?.message || 'please try again.'}`);
     } finally {
       pendingUpdateRef.current = false;
     }
   };
 
   const [slaWaiverBusyId, setSlaWaiverBusyId] = useState<string | null>(null);
-  const handleSlaWaiver = async (policyId: string, waive: boolean) => {
-    let reason: string | undefined;
-    if (waive) {
-      const input = window.prompt('Optional: why is this breach being waived?') || '';
-      reason = input.trim() || undefined;
-    } else if (!window.confirm('Remove this waiver? The ticket will read as breached again.')) {
-      return;
-    }
+  // Step 1: open the inline reason/confirm row in the SLA panel.
+  const handleSlaWaiver = (policyId: string, waive: boolean) => {
+    setSlaWaiverPending({ policyId, waive });
+    setSlaWaiverReason('');
+    setSlaWaiverError('');
+  };
+  // Step 2: the inline Confirm button.
+  const confirmSlaWaiver = async () => {
+    if (!slaWaiverPending || slaWaiverBusyId) return;
+    const { policyId, waive } = slaWaiverPending;
+    const reason = waive ? (slaWaiverReason.trim() || undefined) : undefined;
     setSlaWaiverBusyId(policyId);
+    setSlaWaiverError('');
     try {
       await api.setSlaWaiver(issueKey, policyId, waive, reason);
+      setSlaWaiverPending(null);
       await loadIssue(issueKey);
     } catch (err: any) {
-      alert(err?.message || 'Failed to update the SLA waiver.');
+      setSlaWaiverError(err?.message || 'Failed to update the SLA waiver.');
     } finally {
       setSlaWaiverBusyId(null);
     }
@@ -1370,8 +1435,29 @@ export default function IssueDetailPage() {
       useStore.setState(s => ({
         currentIssue: s.currentIssue ? { ...s.currentIssue, [key]: prevValue } as any : s.currentIssue,
       }));
-      alert('Failed to save. Please try again.');
+      showPageMsg(`Not saved: ${e?.message || 'please try again.'}`);
     });
+  };
+
+  // Custom-field ✓ save: on failure keep the editor open with an inline "Not saved".
+  const saveCustomFieldValue = async (cfId: string, nativeKey: string | undefined, value: string) => {
+    if (savingCustomField || !currentIssue) return;
+    setSavingCustomField(true);
+    setCustomFieldSaveError('');
+    try {
+      await Promise.all([
+        api.setCustomFieldValue(currentIssue.id, cfId, value),
+        ...(nativeKey ? [api.updateIssue(issueKey, { [nativeKey]: value })] : []),
+      ]);
+      setCustomFieldValues(prev => ({ ...prev, [cfId]: value }));
+      setEditingCustomField(null);
+      loadIssue(issueKey);
+    } catch (e: any) {
+      console.error('Save custom field failed', e);
+      setCustomFieldSaveError(`Not saved: ${e?.message || 'please try again.'}`);
+    } finally {
+      setSavingCustomField(false);
+    }
   };
 
   // Clears just the AI-drafted suggestion (never touches the real
@@ -1660,7 +1746,7 @@ export default function IssueDetailPage() {
     const isWorklogGateError = (msg: unknown) => /^Log work against this ticket in .+ before changing its status\.$/.test(String(msg || ''));
     const handleStatusChangeError = (err: any) => {
       if (isWorklogGateError(err?.message)) { setWorklogRequiredModal({ pendingStatusId: statusId }); return; }
-      alert(err?.message || 'Failed to change status.');
+      showPageMsg(err?.message || 'Failed to change status.');
     };
 
     // Mandatory worklog before EVERY status change on a department-queue
@@ -1872,9 +1958,13 @@ export default function IssueDetailPage() {
     e.target.value = '';
     if (!files.length) return;
     setUploadingAttachCount(files.length);
+    setAttachUploadError('');
+    // Collected so a failure is shown next to Attach instead of only in the console.
+    const failed: string[] = [];
     await Promise.all(files.map(async (file) => {
       if (file.size > MAX_ATTACHMENT_BYTES) {
         console.error(`"${file.name}" is too large (max 10GB).`);
+        failed.push(`${file.name} (too large, max 10GB)`);
         return;
       }
       // Directory-picked files only carry their bare name (file.name); the
@@ -1884,9 +1974,13 @@ export default function IssueDetailPage() {
       const displayName = (file as any).webkitRelativePath || file.name;
       try {
         await api.uploadAttachment(issueKey, file, displayName);
-      } catch (err) { console.error(err); }
+      } catch (err: any) {
+        console.error(err);
+        failed.push(`${displayName} (${err?.message || 'upload failed'})`);
+      }
     }));
     setUploadingAttachCount(0);
+    if (failed.length) setAttachUploadError(`${failed.length} file${failed.length > 1 ? 's' : ''} not uploaded: ${failed.join(', ')}`);
     loadIssue(issueKey);
   };
 
@@ -1899,9 +1993,9 @@ export default function IssueDetailPage() {
     try {
       const result = await api.resyncFromJira(issueKey);
       await loadIssue(issueKey);
-      alert(`Resynced from Jira — ${result.commentCount} comment(s), ${result.attachmentCount} attachment(s).`);
+      showPageMsg(`Resynced from Jira — ${result.commentCount} comment(s), ${result.attachmentCount} attachment(s).`, 'info');
     } catch (e: any) {
-      alert(e?.message || 'Resync failed. Please try again.');
+      showPageMsg(e?.message || 'Resync failed. Please try again.');
     } finally {
       setResyncingJira(false);
     }
@@ -2029,7 +2123,9 @@ export default function IssueDetailPage() {
   }, [spaces]);
 
   const handleDelete = async () => {
+    if (deleting) return;
     setDeleting(true);
+    setDeleteError('');
     try {
       await api.deleteIssue(issueKey);
       setShowDeleteModal(false);
@@ -2039,12 +2135,31 @@ export default function IssueDetailPage() {
       } else {
         router.push('/');
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setDeleteError(e?.message || 'Ticket not deleted. Please try again.');
     } finally {
       setDeleting(false);
     }
   };
+
+  // Escape closes the topmost open modal on this page (highest z-index first).
+  useEffect(() => {
+    const anyOpen = lightboxSrc || showDeleteModal || pendingDeptChange || deptBlockModal || worklogRequiredModal || mandatoryModal || previewAttach;
+    if (!anyOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (lightboxSrc) setLightboxSrc(null);
+      else if (showDeleteModal) { if (!deleting) { setShowDeleteModal(false); setDeleteError(''); } }
+      else if (pendingDeptChange) setPendingDeptChange(null);
+      else if (deptBlockModal) setDeptBlockModal(false);
+      else if (worklogRequiredModal) { if (!worklogGateSubmitting) { setWorklogRequiredModal(null); setWorklogGateError(''); } }
+      else if (mandatoryModal) setMandatoryModal(null);
+      else if (previewAttach) setPreviewAttach(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxSrc, showDeleteModal, deleting, pendingDeptChange, deptBlockModal, worklogRequiredModal, worklogGateSubmitting, mandatoryModal, previewAttach]);
 
   // router.back() assumes there's always an in-app page behind this one in
   // browser history — but opening an issue directly (email link, notification,
@@ -2089,8 +2204,8 @@ export default function IssueDetailPage() {
           </>
         ) : (
           <>
-            <p className="text-base font-semibold text-gray-700">Issue not found</p>
-            <p className="text-sm text-gray-400">The issue <span className="font-mono font-medium text-gray-600">{issueKey}</span> does not exist or was deleted.</p>
+            <p className="text-base font-semibold text-gray-700">Ticket not found</p>
+            <p className="text-sm text-gray-400">The ticket <span className="font-mono font-medium text-gray-600">{issueKey}</span> does not exist or was deleted.</p>
             <button onClick={handleBack} className="mt-2 px-4 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">Go back</button>
           </>
         )}
@@ -2102,7 +2217,7 @@ export default function IssueDetailPage() {
     <div className="flex items-center justify-center h-64">
       <div className="flex flex-col items-center gap-3">
         <div className="animate-spin w-8 h-8 border-[3px] border-indigo-600 border-t-transparent rounded-full" />
-        <span className="text-sm text-gray-400">Loading issue...</span>
+        <span className="text-sm text-gray-400">Loading ticket...</span>
       </div>
     </div>
   );
@@ -2281,7 +2396,7 @@ export default function IssueDetailPage() {
     ? [
         { value: 'test',           label: 'Test' },
         { value: 'task',           label: 'Task' },
-        { value: 'subtask',        label: 'Sub-task' },
+        { value: 'subtask',        label: 'Subtask' },
         { value: 'story',          label: 'Story' },
         { value: 'bug',            label: 'Bug' },
         { value: 'epic',           label: 'Epic' },
@@ -2306,7 +2421,7 @@ export default function IssueDetailPage() {
         { value: 'story',           label: 'Story' },
         { value: 'task',            label: 'Task' },
         { value: 'bug',             label: 'Bug' },
-        { value: 'subtask',         label: 'Sub-task' },
+        { value: 'subtask',         label: 'Subtask' },
         { value: 'service_request', label: 'Service Request' },
       ];
 
@@ -2317,6 +2432,16 @@ export default function IssueDetailPage() {
   };
 
   const currentStatusCategory = spaceStatuses.find(s => s.id === issueStat.id)?.category || 'todo';
+
+  // On failure, reopen the summary editor with the typed value kept.
+  const saveSummary = () => {
+    const typed = editValue;
+    handleUpdate('summary', typed, undefined, (err: any) => {
+      setEditing('summary');
+      setEditValue(typed);
+      showPageMsg(`Summary not saved: ${err?.message || 'please try again.'}`);
+    });
+  };
 
   return (
     <div className="flex flex-col h-[calc(100vh-56px)] overflow-hidden bg-white">
@@ -2331,11 +2456,12 @@ export default function IssueDetailPage() {
           </button>
           <span className="text-gray-300 mx-1">|</span>
           {/* Type icon inline */}
-          <div className="relative">
-            <button onClick={() => setShowTypeDropdown(!showTypeDropdown)}
-              className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-gray-100 transition-colors">
-              <IssueTypeIcon type={issue.type} size={16} />
-              <span className="text-gray-700 font-semibold text-sm">{issue.cfKey ?? issue.key}</span>
+          {/* Key is plain text (selectable); only the type label/chevron opens Change type. */}
+          <div className="relative flex items-center gap-1.5 px-2 py-1">
+            <IssueTypeIcon type={issue.type} size={16} />
+            <span className="text-gray-700 font-semibold text-sm">{issue.cfKey ?? issue.key}</span>
+            <button onClick={() => setShowTypeDropdown(!showTypeDropdown)} title="Change type"
+              className="flex items-center gap-1 px-1 rounded hover:bg-gray-100 transition-colors">
               <span className="text-gray-400 text-xs font-medium">
                 {issueTypes.find(it => it.value === issue.type)?.label || TYPE_META[issue.type?.toLowerCase()]?.label || issue.type}
               </span>
@@ -2379,7 +2505,7 @@ export default function IssueDetailPage() {
               it -- by explicit request. Resync from Jira stays site-wide-
               admin only; it's unrelated to queue-level ticket deletion. */}
           {(user?.role === 'admin' || isCurrentDeptQueueAdmin) && <div className="relative">
-            <button onClick={() => setShowMoreMenu(!showMoreMenu)}
+            <button onClick={() => setShowMoreMenu(!showMoreMenu)} title="More actions" aria-label="More actions"
               className="p-2 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-all">
               <MoreHorizontal size={15} />
             </button>
@@ -2395,13 +2521,21 @@ export default function IssueDetailPage() {
                 )}
                 <button onClick={() => { setShowMoreMenu(false); setShowDeleteModal(true); }}
                   className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-red-600 hover:bg-red-50 transition-colors">
-                  <Trash2 size={14} /> Delete issue
+                  <Trash2 size={14} /> Delete ticket
                 </button>
               </Dropdown>
             )}
           </div>}
         </div>
       </div>
+
+      {/* Inline page message (replaces native alert() popups) */}
+      {pageMsg && (
+        <div role="status" className={`flex items-center justify-between gap-3 px-6 py-1.5 text-[12.5px] border-b flex-shrink-0 ${pageMsg.tone === 'error' ? 'bg-red-50 text-red-700 border-red-100' : 'bg-emerald-50 text-emerald-700 border-emerald-100'}`}>
+          <span>{pageMsg.text}</span>
+          <button onClick={() => setPageMsg(null)} title="Dismiss" aria-label="Dismiss" className="p-0.5 rounded hover:bg-black/5"><X size={13} /></button>
+        </div>
+      )}
 
       {/* ── Main two-column area (both scroll independently) ──
           Real Jira stacks these vertically on mobile instead of splitting
@@ -2420,9 +2554,9 @@ export default function IssueDetailPage() {
             <div className="flex items-start gap-2 mb-5">
               <input type="text" value={editValue} onChange={e => setEditValue(e.target.value)}
                 className="flex-1 text-[20px] font-semibold border-2 border-indigo-400 rounded-lg px-4 py-2 focus:outline-none focus:ring-4 focus:ring-indigo-100 text-[#172B4D]" autoFocus
-                onKeyDown={e => { if (e.key === 'Enter') handleUpdate('summary', editValue); if (e.key === 'Escape') setEditing(null); }} />
-              <button onClick={() => handleUpdate('summary', editValue)} className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-lg mt-1 transition-colors"><Check size={20} /></button>
-              <button onClick={() => setEditing(null)} className="p-2 text-gray-400 hover:bg-gray-100 rounded-lg mt-1 transition-colors"><X size={20} /></button>
+                onKeyDown={e => { if (e.key === 'Enter') saveSummary(); if (e.key === 'Escape') setEditing(null); }} />
+              <button onClick={saveSummary} title="Save" aria-label="Save summary" className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-lg mt-1 transition-colors"><Check size={20} /></button>
+              <button onClick={() => setEditing(null)} title="Cancel" aria-label="Cancel" className="p-2 text-gray-400 hover:bg-gray-100 rounded-lg mt-1 transition-colors"><X size={20} /></button>
             </div>
           ) : (
             <h1 className="text-[20px] font-semibold text-[#172B4D] cursor-pointer hover:bg-indigo-50/50 px-2 py-1.5 -mx-2 rounded-lg transition-all mb-5 leading-snug"
@@ -2435,7 +2569,7 @@ export default function IssueDetailPage() {
           <div className="flex items-center gap-1.5 mb-6 flex-wrap">
             {/* Create subtask */}
             <button
-              onClick={() => { setShowSubtaskModal(true); setSubtaskSummary(''); setTimeout(() => document.querySelector<HTMLInputElement>('input[placeholder="Name this sub-task"]')?.focus(), 50); }}
+              onClick={() => { setShowSubtaskModal(true); setSubtaskSummary(''); setTimeout(() => document.querySelector<HTMLInputElement>('input[placeholder="Name this subtask"]')?.focus(), 50); }}
               className="inline-flex items-center gap-1.5 h-8 px-3 text-[13px] font-medium text-gray-600 bg-white border border-gray-300 rounded hover:bg-gray-50 hover:border-gray-400 transition-all">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-gray-500">
                 <path d="M12 5v14M5 12h14"/>
@@ -2457,6 +2591,12 @@ export default function IssueDetailPage() {
             {uploadingAttachCount > 0 && (
               <span className="text-[12px] text-gray-500 italic">Uploading {uploadingAttachCount} file{uploadingAttachCount > 1 ? 's' : ''}…</span>
             )}
+            {attachUploadError && uploadingAttachCount === 0 && (
+              <span className="inline-flex items-center gap-1 text-[12px] text-red-600">
+                {attachUploadError}
+                <button onClick={() => setAttachUploadError('')} title="Dismiss" aria-label="Dismiss" className="p-0.5 rounded hover:bg-red-50"><X size={12} /></button>
+              </span>
+            )}
             <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
             {/* webkitdirectory isn't in React's DOM typings — spread it in untyped
                 so the OS folder picker (not just multi-file select) actually opens. */}
@@ -2471,7 +2611,7 @@ export default function IssueDetailPage() {
               </div>
               <div>
                 <span className="text-sm font-semibold text-gray-900">{issue.reporter.firstName} {issue.reporter.lastName}</span>
-                <span className="text-sm text-gray-400 ml-1.5">created this issue {formatJiraDateTime(issue.createdAt)}</span>
+                <span className="text-sm text-gray-400 ml-1.5">created this ticket {formatJiraDateTime(issue.createdAt)}</span>
               </div>
             </div>
           )}
@@ -2500,18 +2640,26 @@ export default function IssueDetailPage() {
                     // is the exact same class of bug (6 descriptions found stuck
                     // the same way).
                     if (isUploadingDescription) return;
-                    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(editValue)) { alert('An image is still uploading — wait for it to finish before saving.'); return; }
-                    const nextDescription = stripMigrationHeaderProtection(editValue);
+                    if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(editValue)) { setDescriptionError('An image is still uploading — wait for it to finish before saving.'); return; }
+                    setDescriptionError('');
+                    const typed = editValue;
+                    const nextDescription = stripMigrationHeaderProtection(typed);
                     // Nothing visible changed: just close the editor.
                     if (visibleContentOf(nextDescription) === visibleContentOf(issue.description || '')) { setEditing(null); return; }
-                    handleUpdate('description', nextDescription);
+                    // On failure, reopen the editor with the edited text kept.
+                    handleUpdate('description', nextDescription, undefined, (err: any) => {
+                      setEditing('description');
+                      setEditValue(typed);
+                      setDescriptionError(`Description not saved: ${err?.message || 'check your connection and click Save again.'}`);
+                    });
                   }} disabled={isUploadingDescription}
                     className="bg-blue-600 text-white text-[13px] font-medium px-4 py-1.5 rounded hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
                     {isUploadingDescription ? 'Uploading…' : 'Save'}
                   </button>
-                  <button onClick={() => setEditing(null)}
+                  <button onClick={() => { setEditing(null); setDescriptionError(''); }}
                     className="text-[13px] text-gray-600 px-4 py-1.5 rounded border border-gray-200 hover:bg-gray-50 transition-colors">Cancel</button>
                 </div>
+                {descriptionError && <p className="text-[12px] text-red-600 mt-1.5">{descriptionError}</p>}
               </div>
             ) : (
               /* VIEW MODE — rendered HTML, text-cursor so user can select/copy text.
@@ -2571,6 +2719,8 @@ export default function IssueDetailPage() {
                       if (src) setLightboxSrc(src);
                       return;
                     }
+                    // Selecting text to copy shouldn't flip into edit mode.
+                    if ((window.getSelection()?.toString() || '').trim()) return;
                     setEditing('description'); setEditValue(protectMigrationHeaders(issue.description || ''));
                   }}
                   dangerouslySetInnerHTML={{ __html: renderHtml }}
@@ -2579,7 +2729,7 @@ export default function IssueDetailPage() {
                 <div
                   className="rich-html-content text-[14px] text-[#172B4D] px-3 py-2.5 rounded border border-transparent hover:border-gray-200 min-h-[40px] leading-relaxed cursor-pointer break-words"
                   dangerouslySetInnerHTML={{ __html: renderHtml }}
-                  onClick={() => { setEditing('description'); setEditValue(protectMigrationHeaders(issue.description || '')); }}
+                  onClick={() => { if ((window.getSelection()?.toString() || '').trim()) return; setEditing('description'); setEditValue(protectMigrationHeaders(issue.description || '')); }}
                 />
                 )
                 );
@@ -2668,21 +2818,21 @@ export default function IssueDetailPage() {
                     onChange={e => setSubtaskSummary(e.target.value)}
                     onKeyDown={e => {
                       if (e.key === 'Enter' && subtaskSummary.trim()) handleCreateSubtask();
-                      if (e.key === 'Escape') { setShowSubtaskModal(false); setSubtaskSummary(''); }
+                      if (e.key === 'Escape') { setShowSubtaskModal(false); setSubtaskSummary(''); setSubtaskError(''); }
                     }}
-                    placeholder="Name this sub-task"
+                    placeholder="Name this subtask"
                     className="flex-1 text-[13px] text-gray-800 placeholder-gray-400 outline-none bg-transparent"
                   />
                   {/* Type selector */}
                   <div className="flex items-center gap-1 text-[12px] text-gray-500 border border-gray-200 rounded px-2 py-1 bg-gray-50 select-none">
                     <IssueTypeIcon type="subtask" size={12} />
-                    <span>Sub-task</span>
+                    <span>Subtask</span>
                   </div>
                   {parentIsSanity && (
                     <select
                       value={subtaskBugType}
-                      onChange={e => setSubtaskBugType(e.target.value as any)}
-                      className={`text-[12px] border rounded px-2 py-1 bg-white outline-none ${subtaskBugType ? 'border-gray-200 text-gray-700' : 'border-amber-300 text-amber-700'}`}
+                      onChange={e => { setSubtaskBugType(e.target.value as any); setSubtaskError(''); }}
+                      className={`text-[12px] border rounded px-2 py-1 bg-white outline-none ${subtaskBugType ? 'border-gray-200 text-gray-700' : subtaskError ? 'border-red-400 ring-2 ring-red-100 text-red-700' : 'border-amber-300 text-amber-700'}`}
                       title="Sanity Bug Type — a Blocker pauses this ticket's Sanity QA clock"
                     >
                       <option value="">Sanity Bug Type…</option>
@@ -2693,7 +2843,7 @@ export default function IssueDetailPage() {
                   {/* Enter icon */}
                   <button
                     onClick={handleCreateSubtask}
-                    disabled={!subtaskSummary.trim() || subtaskSaving || (parentIsSanity && !subtaskBugType)}
+                    disabled={!subtaskSummary.trim() || subtaskSaving}
                     className="w-7 h-7 flex items-center justify-center rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 transition-colors"
                     title="Create (Enter)"
                   >
@@ -2703,9 +2853,10 @@ export default function IssueDetailPage() {
                     }
                   </button>
                 </div>
-                <div className="flex justify-end px-3 py-1.5 bg-gray-50 border-t border-gray-100">
+                <div className="flex items-center justify-end gap-3 px-3 py-1.5 bg-gray-50 border-t border-gray-100">
+                  {subtaskError && <span className="text-[12px] text-red-600 mr-auto">{subtaskError}</span>}
                   <button
-                    onClick={() => { setShowSubtaskModal(false); setSubtaskSummary(''); }}
+                    onClick={() => { setShowSubtaskModal(false); setSubtaskSummary(''); setSubtaskError(''); }}
                     className="text-[12px] text-gray-500 hover:text-gray-800 transition-colors"
                   >
                     Cancel
@@ -2718,13 +2869,32 @@ export default function IssueDetailPage() {
           {/* Linked Work Items — Jira style */}
           {(() => {
             const handleAddLink = async () => {
-              if (!linkTarget.trim()) return;
+              if (!linkTarget.trim() || linkSaving) return;
               setLinkSaving(true);
+              setLinkError('');
               try {
                 await api.addIssueLink(issue.key, { targetKey: linkTarget.trim().toUpperCase(), linkType });
-                setLinkTarget(''); setShowLinkForm(false); loadIssue(issueKey);
-              } catch (e: any) { alert(e.message); }
+                setLinkTarget(''); setShowLinkForm(false); setLinkSearchDone(false); loadIssue(issueKey);
+              } catch (e: any) { setLinkError(e?.message || 'Link not added. Please try again.'); }
               finally { setLinkSaving(false); }
+            };
+            // Enter only submits for an exact key match among the results (or a
+            // result already picked), never for half-typed search text.
+            const handleLinkEnter = () => {
+              const typed = linkTarget.trim().toUpperCase();
+              if (!typed) return;
+              const exact = linkSearchResults.find((r: any) => String(r.cfKey ?? r.key).toUpperCase() === typed || String(r.key).toUpperCase() === typed);
+              const alreadyPicked = !showLinkDropdown && linkSearchResults.length === 0 && /^[A-Z][A-Z0-9_]*-\d+$/.test(typed);
+              if (exact || alreadyPicked) { setShowLinkDropdown(false); handleAddLink(); }
+              else if (linkSearchResults.length === 1) { setLinkTarget(linkSearchResults[0].cfKey ?? linkSearchResults[0].key); setLinkSearchResults([]); setShowLinkDropdown(false); }
+              else setLinkError('Pick a ticket from the list, or type its full key (e.g. CF-123).');
+            };
+            const unlink = async (linkId: string) => {
+              setUnlinkingId(linkId);
+              setLinkError('');
+              try { await api.deleteIssueLink(linkId); setPendingUnlinkId(null); loadIssue(issueKey); }
+              catch (e: any) { setLinkError(e?.message || 'Link not removed. Please try again.'); }
+              finally { setUnlinkingId(null); }
             };
 
             const grouped: Record<string, any[]> = {};
@@ -2774,10 +2944,12 @@ export default function IssueDetailPage() {
                         </select>
                       </div>
                       <div className="relative">
-                        <label className="text-[11px] font-semibold text-gray-500 mb-1 block">Search issues</label>
+                        <label className="text-[11px] font-semibold text-gray-500 mb-1 block">Search tickets</label>
                         <input value={linkTarget} onChange={e => {
                           const q = e.target.value;
                           setLinkTarget(q);
+                          setLinkError('');
+                          setLinkSearchDone(false);
                           setShowLinkDropdown(true);
                           if (linkSearchRef.current) clearTimeout(linkSearchRef.current);
                           if (!q.trim()) { setLinkSearchResults([]); setLinkSearching(false); return; }
@@ -2788,22 +2960,23 @@ export default function IssueDetailPage() {
                               setLinkSearchResults((res.issues || []).filter((i: any) => i.key !== issueKey));
                             } catch { setLinkSearchResults([]); }
                             setLinkSearching(false);
+                            setLinkSearchDone(true);
                           }, 300);
                         }}
                           placeholder="Search by key or title…"
                           className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-400"
-                          onKeyDown={e => { if (e.key === 'Enter') { setShowLinkDropdown(false); handleAddLink(); } if (e.key === 'Escape') { setShowLinkDropdown(false); setShowLinkForm(false); } }}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleLinkEnter(); } if (e.key === 'Escape') { setShowLinkDropdown(false); setShowLinkForm(false); setLinkError(''); } }}
                           onBlur={() => setTimeout(() => setShowLinkDropdown(false), 200)}
                           autoComplete="off"
                         />
-                        {showLinkDropdown && (linkSearching || linkSearchResults.length > 0) && (
+                        {showLinkDropdown && (linkSearching || linkSearchResults.length > 0 || (linkSearchDone && !!linkTarget.trim())) && (
                           <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-xl z-50 max-h-52 overflow-y-auto">
                             {linkSearching ? (
                               <div className="px-4 py-3 text-[12px] text-gray-400">Searching…</div>
                             ) : linkSearchResults.length === 0 ? (
-                              <div className="px-4 py-3 text-[12px] text-gray-400">No issues found</div>
+                              <div className="px-4 py-3 text-[12px] text-gray-400">No tickets found</div>
                             ) : linkSearchResults.map((r: any) => (
-                              <button key={r.key} onMouseDown={() => { setLinkTarget(r.cfKey ?? r.key); setLinkSearchResults([]); setShowLinkDropdown(false); }}
+                              <button key={r.key} onMouseDown={() => { setLinkTarget(r.cfKey ?? r.key); setLinkSearchResults([]); setShowLinkDropdown(false); setLinkSearchDone(false); setLinkError(''); }}
                                 className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-blue-50 text-left transition-colors">
                                 <span className="font-mono text-[11px] font-bold text-blue-600 flex-shrink-0">{r.cfKey ?? r.key}</span>
                                 <span className="text-[12.5px] text-gray-700 truncate">{r.summary}</span>
@@ -2819,11 +2992,12 @@ export default function IssueDetailPage() {
                         className="px-4 py-1.5 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:opacity-40 transition-all">
                         {linkSaving ? 'Saving…' : 'Save'}
                       </button>
-                      <button onClick={() => { setShowLinkForm(false); setLinkTarget(''); }}
+                      <button onClick={() => { setShowLinkForm(false); setLinkTarget(''); setLinkError(''); setLinkSearchDone(false); }}
                         className="px-4 py-1.5 bg-white border border-gray-200 text-gray-600 text-sm font-semibold rounded-lg hover:bg-gray-50 transition-all">
                         Cancel
                       </button>
                     </div>
+                    {linkError && <p className="text-[12px] text-red-600">{linkError}</p>}
                   </div>
                 )}
 
@@ -2871,16 +3045,25 @@ export default function IssueDetailPage() {
                               <span className="flex-shrink-0 opacity-60">
                                 <PriorityIcon priority={li.priority || 'medium'} size={13} />
                               </span>
-                              {/* Unlink button (appears on hover) */}
-                              <button
-                                onClick={async () => {
-                                  try { await api.deleteIssueLink(link.id); loadIssue(issueKey); }
-                                  catch (e: any) { alert(e.message); }
-                                }}
-                                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-400 transition-all flex-shrink-0"
-                                title="Remove link">
-                                <X size={12} />
-                              </button>
+                              {/* Unlink: always faintly visible, confirmed inline */}
+                              {pendingUnlinkId === link.id ? (
+                                <span className="flex items-center gap-1.5 flex-shrink-0 text-[12px]">
+                                  <span className="text-gray-600">Remove link?</span>
+                                  <button onClick={() => unlink(link.id)} disabled={unlinkingId === link.id}
+                                    className="font-semibold text-red-600 hover:underline disabled:opacity-50">
+                                    {unlinkingId === link.id ? 'Removing…' : 'Yes'}
+                                  </button>
+                                  <button onClick={() => setPendingUnlinkId(null)} disabled={unlinkingId === link.id}
+                                    className="text-gray-500 hover:underline">No</button>
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => { setPendingUnlinkId(link.id); setLinkError(''); }}
+                                  className="opacity-40 group-hover:opacity-100 p-1.5 rounded hover:bg-red-50 text-gray-400 hover:text-red-500 transition-all flex-shrink-0"
+                                  title="Remove link" aria-label="Remove link">
+                                  <X size={14} />
+                                </button>
+                              )}
                             </div>
                           );
                         })}
@@ -2889,8 +3072,9 @@ export default function IssueDetailPage() {
                   </div>
                 )}
 
+                {linkError && !showLinkForm && <p className="text-[12px] text-red-600 mt-1.5 px-1">{linkError}</p>}
                 {!hasLinks && !showLinkForm && (
-                  <div className="text-sm text-gray-400 italic px-1">No linked issues yet.</div>
+                  <div className="text-sm text-gray-400 italic px-1">No linked tickets yet.</div>
                 )}
               </div>
             );
@@ -2935,13 +3119,13 @@ export default function IssueDetailPage() {
                     <button key={a.id} onClick={handleOpen}
                       className="block rounded-xl overflow-hidden border border-gray-200 hover:border-indigo-300 shadow-sm transition-all group text-left">
                       <img src={a.url} alt={a.originalName} className="w-32 h-24 object-cover group-hover:opacity-90 transition-opacity" onError={(e) => { (e.target as HTMLImageElement).style.display='none'; }} />
-                      <div className="px-2 py-1 bg-white text-[10px] text-gray-500 truncate max-w-[128px]">{a.originalName}</div>
+                      <div className="px-2 py-1 bg-white text-[10px] text-gray-500 truncate max-w-[128px]" title={a.originalName}>{a.originalName}</div>
                     </button>
                   ) : (
                     <button key={a.id} onClick={handleOpen}
                       className="flex items-center gap-2.5 px-4 py-2.5 bg-white border border-gray-200 rounded-xl hover:bg-indigo-50 hover:border-indigo-200 transition-all text-sm shadow-sm group">
                       <Paperclip size={14} className="text-gray-400 group-hover:text-indigo-500 transition-colors flex-shrink-0" />
-                      <span className="text-indigo-600 font-medium truncate max-w-[180px]">{a.originalName}</span>
+                      <span className="text-indigo-600 font-medium truncate max-w-[180px]" title={a.originalName}>{a.originalName}</span>
                     </button>
                   );
                 })}
@@ -3214,12 +3398,13 @@ export default function IssueDetailPage() {
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] text-gray-400">{customFieldEditValue.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length} / 500 words</span>
                           <div className="flex gap-2">
-                            <button disabled={isUploadingCustomField || savingCustomField} onClick={async () => { if (savingCustomField || isUploadingCustomField) return; if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(customFieldEditValue)) { alert('An image is still uploading — wait for it to finish before saving.'); return; } setSavingCustomField(true); try { await api.updateIssue(issueKey, { rootCause: customFieldEditValue }); await loadIssue(issueKey); setEditingCustomField(null); } catch(e) { console.error('Save rootCause failed', e); alert('Failed to save. Please try again.'); } finally { setSavingCustomField(false); } }}
+                            <button disabled={isUploadingCustomField || savingCustomField} onClick={async () => { if (savingCustomField || isUploadingCustomField) return; if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(customFieldEditValue)) { setCustomFieldSaveError('An image is still uploading — wait for it to finish before saving.'); return; } setCustomFieldSaveError(''); setSavingCustomField(true); try { await api.updateIssue(issueKey, { rootCause: customFieldEditValue }); await loadIssue(issueKey); setEditingCustomField(null); } catch(e) { console.error('Save rootCause failed', e); setCustomFieldSaveError('Not saved — check your connection and click Save again.'); } finally { setSavingCustomField(false); } }}
                               className="text-[12px] bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">{isUploadingCustomField ? 'Uploading…' : savingCustomField ? 'Saving…' : 'Save'}</button>
                             <button onClick={() => setEditingCustomField(null)}
                               className="text-[12px] text-gray-500 px-3 py-1 rounded hover:bg-gray-100">Cancel</button>
                           </div>
                         </div>
+                        {customFieldSaveError && <p className="text-[11px] text-red-600">{customFieldSaveError}</p>}
                       </div>
                     ) : (
                       <button onClick={() => { setEditingCustomField('l2b_rootCause'); setCustomFieldEditValue((issue as any).rootCause || ''); }}
@@ -3266,12 +3451,13 @@ export default function IssueDetailPage() {
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] text-gray-400">{customFieldEditValue.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length} / 500 words</span>
                           <div className="flex gap-2">
-                            <button disabled={isUploadingCustomField || savingCustomField} onClick={async () => { if (savingCustomField || isUploadingCustomField) return; if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(customFieldEditValue)) { alert('An image is still uploading — wait for it to finish before saving.'); return; } setSavingCustomField(true); try { await api.updateIssue(issueKey, { fixDescription: customFieldEditValue }); await loadIssue(issueKey); setEditingCustomField(null); } catch(e) { console.error('Save fixDescription failed', e); alert('Failed to save. Please try again.'); } finally { setSavingCustomField(false); } }}
+                            <button disabled={isUploadingCustomField || savingCustomField} onClick={async () => { if (savingCustomField || isUploadingCustomField) return; if (HAS_PENDING_UPLOAD_PLACEHOLDER.test(customFieldEditValue)) { setCustomFieldSaveError('An image is still uploading — wait for it to finish before saving.'); return; } setCustomFieldSaveError(''); setSavingCustomField(true); try { await api.updateIssue(issueKey, { fixDescription: customFieldEditValue }); await loadIssue(issueKey); setEditingCustomField(null); } catch(e) { console.error('Save fixDescription failed', e); setCustomFieldSaveError('Not saved — check your connection and click Save again.'); } finally { setSavingCustomField(false); } }}
                               className="text-[12px] bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">{isUploadingCustomField ? 'Uploading…' : savingCustomField ? 'Saving…' : 'Save'}</button>
                             <button onClick={() => setEditingCustomField(null)}
                               className="text-[12px] text-gray-500 px-3 py-1 rounded hover:bg-gray-100">Cancel</button>
                           </div>
                         </div>
+                        {customFieldSaveError && <p className="text-[11px] text-red-600">{customFieldSaveError}</p>}
                       </div>
                     ) : (
                       <button onClick={() => { setEditingCustomField('l2b_fixDescription'); setCustomFieldEditValue((issue as any).fixDescription || ''); }}
@@ -3335,6 +3521,7 @@ export default function IssueDetailPage() {
                         Internal note
                       </label>
                     </div>
+                    {commentError && <p className="text-[12px] text-red-600 mt-1.5">{commentError}</p>}
                   </div>
                 </div>
 
@@ -3390,18 +3577,30 @@ export default function IssueDetailPage() {
                           <p className="text-[12px] text-red-700 mb-2">Are you sure you want to delete this comment? This cannot be undone.</p>
                           <div className="flex gap-2">
                             <button
+                              disabled={deletingCommentBusy}
                               onClick={async () => {
-                                await api.deleteComment(comment.id);
-                                setDeletingCommentId(null);
-                                loadIssue(issueKey);
+                                if (deletingCommentBusy) return;
+                                setDeletingCommentBusy(true);
+                                setCommentDeleteError(null);
+                                try {
+                                  await api.deleteComment(comment.id);
+                                  setDeletingCommentId(null);
+                                  loadIssue(issueKey);
+                                } catch (e: any) {
+                                  setCommentDeleteError({ id: comment.id, msg: e?.message || 'Comment not deleted. Please try again.' });
+                                } finally {
+                                  setDeletingCommentBusy(false);
+                                }
                               }}
-                              className="text-[12px] bg-red-600 text-white px-3 py-1 rounded hover:bg-red-700 font-medium"
-                            >Delete</button>
+                              className="text-[12px] bg-red-600 text-white px-3 py-1 rounded hover:bg-red-700 font-medium disabled:opacity-50"
+                            >{deletingCommentBusy ? 'Deleting…' : 'Delete'}</button>
                             <button
-                              onClick={() => setDeletingCommentId(null)}
+                              disabled={deletingCommentBusy}
+                              onClick={() => { setDeletingCommentId(null); setCommentDeleteError(null); }}
                               className="text-[12px] text-gray-500 px-3 py-1 rounded hover:bg-gray-100"
                             >Cancel</button>
                           </div>
+                          {commentDeleteError?.id === comment.id && <p className="text-[11px] text-red-600 mt-1.5">{commentDeleteError.msg}</p>}
                         </div>
                       ) : (
                         <>
@@ -3461,10 +3660,11 @@ export default function IssueDetailPage() {
                                   className="text-[12px] bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700 font-medium disabled:opacity-40 disabled:cursor-not-allowed"
                                 >{isUploadingReply ? 'Uploading…' : submittingReply ? 'Saving…' : 'Save'}</button>
                                 <button
-                                  onClick={() => { setReplyingToCommentId(null); setReplyText(''); }}
+                                  onClick={() => { setReplyingToCommentId(null); setReplyText(''); setReplyError(''); }}
                                   className="text-[12px] text-gray-500 px-3 py-1 rounded hover:bg-gray-100"
                                 >Cancel</button>
                               </div>
+                              {replyError && <p className="text-[11px] text-red-600 mt-1">{replyError}</p>}
                             </div>
                           )}
                         </>
@@ -3559,13 +3759,13 @@ export default function IssueDetailPage() {
                                   {a.newValue === '[deleted]' ? 'deleted a comment' : a.oldValue ? 'edited a comment' : 'added a comment'}
                                 </span>
                               ) : a.field === 'created' ? (
-                                <span className="text-gray-500">created this issue</span>
+                                <span className="text-gray-500">created this ticket</span>
                               ) : a.field === 'sla' ? (
                                 <span className="text-gray-500">SLA update</span>
                               ) : (
                                 <>
                                   <span className="text-gray-500">changed</span>
-                                  <span className="font-semibold text-gray-700 capitalize">{a.field?.replace(/_/g, ' ')}</span>
+                                  <span className="font-semibold text-gray-700">{historyFieldLabel(a.field)}</span>
                                 </>
                               )}
                               <span className="text-gray-400 text-[11px] ml-1">{formatJiraDateTime(a.createdAt)}</span>
@@ -4119,7 +4319,7 @@ export default function IssueDetailPage() {
               return (
               <PropRow key={`pinned_cf_${cf.id}`} label={cf.name} pinned onPin={() => togglePin(`cf_${cf.id}`)}>
                 {editingCustomField === cf.id ? (
-                  <div className="flex items-center gap-1.5 px-1.5 py-1" onClick={e => e.stopPropagation()}>
+                  <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-1" onClick={e => e.stopPropagation()}>
                     {effectiveType === 'date' ? (
                       <input type="date" value={customFieldEditValue} onChange={e => setCustomFieldEditValue(e.target.value)}
                         className="border border-blue-400 rounded px-2 py-0.5 text-sm focus:outline-none" autoFocus />
@@ -4150,20 +4350,10 @@ export default function IssueDetailPage() {
                         className="border border-blue-400 rounded px-2 py-0.5 text-sm focus:outline-none w-28"
                         onKeyDown={e => { if (e.key === 'Escape') setEditingCustomField(null); }} />
                     )}
-                    <button onClick={() => {
-                      const savePromises: Promise<any>[] = [
-                        api.setCustomFieldValue(issue.id, cf.id, customFieldEditValue).catch(() => {}),
-                      ];
-                      if (nativeKey) {
-                        savePromises.push(api.updateIssue(issueKey, { [nativeKey]: customFieldEditValue }).catch(() => {}));
-                      }
-                      Promise.all(savePromises).then(() => {
-                        setCustomFieldValues(prev => ({ ...prev, [cf.id]: customFieldEditValue }));
-                        setEditingCustomField(null);
-                        loadIssue(issueKey);
-                      });
-                    }} className="text-blue-600"><Check size={13} /></button>
-                    <button onClick={() => setEditingCustomField(null)} className="text-gray-400"><X size={13} /></button>
+                    <button onClick={() => saveCustomFieldValue(cf.id, nativeKey, customFieldEditValue)} disabled={savingCustomField}
+                      title="Save" aria-label={`Save ${cf.name}`} className="text-blue-600 disabled:opacity-40"><Check size={13} /></button>
+                    <button onClick={() => setEditingCustomField(null)} title="Cancel" aria-label="Cancel" className="text-gray-400"><X size={13} /></button>
+                    {customFieldSaveError && <span className="basis-full text-[11px] text-red-600">{customFieldSaveError}</span>}
                   </div>
                 ) : (
                   (() => {
@@ -4616,7 +4806,7 @@ export default function IssueDetailPage() {
               return (
               <PropRow key={cf.id} label={cf.name} onPin={() => togglePin(`cf_${cf.id}`)}>
                 {editingCustomField === cf.id ? (
-                  <div className="flex items-center gap-1.5 px-1.5 py-1" onClick={e => e.stopPropagation()}>
+                  <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-1" onClick={e => e.stopPropagation()}>
                     {effectiveType === 'date' ? (
                       <input type="date" value={customFieldEditValue} onChange={e => setCustomFieldEditValue(e.target.value)}
                         className="border border-blue-400 rounded px-2 py-0.5 text-sm focus:outline-none" autoFocus />
@@ -4647,20 +4837,10 @@ export default function IssueDetailPage() {
                         className="border border-blue-400 rounded px-2 py-0.5 text-sm focus:outline-none w-28"
                         onKeyDown={e => { if (e.key === 'Escape') setEditingCustomField(null); }} />
                     )}
-                    <button onClick={() => {
-                      const savePromises: Promise<any>[] = [
-                        api.setCustomFieldValue(issue.id, cf.id, customFieldEditValue).catch(() => {}),
-                      ];
-                      if (nativeKey) {
-                        savePromises.push(api.updateIssue(issueKey, { [nativeKey]: customFieldEditValue }).catch(() => {}));
-                      }
-                      Promise.all(savePromises).then(() => {
-                        setCustomFieldValues(prev => ({ ...prev, [cf.id]: customFieldEditValue }));
-                        setEditingCustomField(null);
-                        loadIssue(issueKey);
-                      });
-                    }} className="text-blue-600"><Check size={13} /></button>
-                    <button onClick={() => setEditingCustomField(null)} className="text-gray-400"><X size={13} /></button>
+                    <button onClick={() => saveCustomFieldValue(cf.id, nativeKey, customFieldEditValue)} disabled={savingCustomField}
+                      title="Save" aria-label={`Save ${cf.name}`} className="text-blue-600 disabled:opacity-40"><Check size={13} /></button>
+                    <button onClick={() => setEditingCustomField(null)} title="Cancel" aria-label="Cancel" className="text-gray-400"><X size={13} /></button>
+                    {customFieldSaveError && <span className="basis-full text-[11px] text-red-600">{customFieldSaveError}</span>}
                   </div>
                 ) : (
                   (() => {
@@ -4773,12 +4953,19 @@ export default function IssueDetailPage() {
                               <span className="text-[10.5px] text-gray-400">{formatWorklogWhen(w.workDate, w.createdAt, formatJiraDateTime)}</span>
                             </div>
                             {w.description && <p className="text-[11px] text-gray-500 mt-0.5 break-words">{w.description}</p>}
+                            {pendingWorklogDeleteId === w.id && worklogDeleteError && <p className="text-[10.5px] text-red-600 mt-0.5">{worklogDeleteError}</p>}
                           </div>
-                          {(user?.role === 'admin' || w.authorId === user?.id) && (
-                            <button onClick={() => handleDeleteWorklog(w.id)} className="text-gray-300 hover:text-red-500 flex-shrink-0 ml-1.5" title="Delete">
-                              <X size={11} />
+                          {(user?.role === 'admin' || w.authorId === user?.id) && (pendingWorklogDeleteId === w.id ? (
+                            <span className="flex items-center gap-1.5 flex-shrink-0 ml-1.5 text-[11px]">
+                              <span className="text-gray-600">Delete?</span>
+                              <button onClick={() => handleDeleteWorklog(w.id)} className="font-semibold text-red-600 hover:underline">Yes</button>
+                              <button onClick={() => { setPendingWorklogDeleteId(null); setWorklogDeleteError(''); }} className="text-gray-500 hover:underline">No</button>
+                            </span>
+                          ) : (
+                            <button onClick={() => { setPendingWorklogDeleteId(w.id); setWorklogDeleteError(''); }} className="p-1 text-gray-300 hover:text-red-500 flex-shrink-0 ml-1" title="Delete worklog" aria-label="Delete worklog">
+                              <X size={14} />
                             </button>
-                          )}
+                          ))}
                         </div>
                       ))}
                     </div>
@@ -4798,6 +4985,14 @@ export default function IssueDetailPage() {
               slaWaiverBusyId={slaWaiverBusyId}
               handleSlaWaiver={handleSlaWaiver}
               viewDept={viewDeptParam}
+              waiverUi={{
+                pending: slaWaiverPending,
+                reason: slaWaiverReason,
+                setReason: setSlaWaiverReason,
+                error: slaWaiverError,
+                confirm: confirmSlaWaiver,
+                cancel: () => { setSlaWaiverPending(null); setSlaWaiverError(''); },
+              }}
             />
           )}
 
@@ -4955,7 +5150,7 @@ export default function IssueDetailPage() {
                 <p className="text-[12.5px] text-gray-500 mt-0.5">
                   {mandatoryModal.context === 'department'
                     ? 'Complete all required fields before changing the department.'
-                    : 'Complete all required fields before closing this ticket.'}
+                    : 'Complete all required fields before resolving this ticket.'}
                 </p>
               </div>
             </div>
@@ -4974,7 +5169,19 @@ export default function IssueDetailPage() {
               </ul>
             </div>
             <div className="flex justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
-              <button onClick={() => setMandatoryModal(null)}
+              <button onClick={() => {
+                // Take the user straight to the first missing field and open its editor.
+                const first = (mandatoryModal.missingFields[0] || '').trim().toLowerCase();
+                setMandatoryModal(null);
+                if (!first) return;
+                setTimeout(() => {
+                  const row = Array.from(document.querySelectorAll<HTMLElement>('[data-prop-label]'))
+                    .find(el => (el.getAttribute('data-prop-label') || '').trim().toLowerCase() === first);
+                  if (!row) return;
+                  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  row.querySelector<HTMLButtonElement>('[data-prop-value] button:not([disabled])')?.click();
+                }, 50);
+              }}
                 className="px-4 py-2 text-[13px] font-medium text-gray-700 border border-gray-300 rounded-lg hover:bg-white transition-colors">
                 Go back &amp; fill fields
               </button>
@@ -5116,8 +5323,8 @@ export default function IssueDetailPage() {
                 <Trash2 size={18} className="text-red-600" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-gray-900">Delete issue?</h2>
-                <p className="text-sm text-gray-500 mt-0.5">Issue <span className="font-semibold text-gray-700">{issue.cfKey ?? issue.key}</span></p>
+                <h2 className="text-base font-bold text-gray-900">Delete ticket?</h2>
+                <p className="text-sm text-gray-500 mt-0.5">Ticket <span className="font-semibold text-gray-700">{issue.cfKey ?? issue.key}</span></p>
               </div>
             </div>
 
@@ -5130,12 +5337,13 @@ export default function IssueDetailPage() {
                 <AlertTriangle size={14} className="text-red-500 mt-0.5 flex-shrink-0" />
                 <p className="text-xs text-red-700 font-medium">This action cannot be undone.</p>
               </div>
+              {deleteError && <p className="mt-3 text-xs text-red-600">{deleteError}</p>}
             </div>
 
             {/* Footer */}
             <div className="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
               <button
-                onClick={() => setShowDeleteModal(false)}
+                onClick={() => { setShowDeleteModal(false); setDeleteError(''); }}
                 disabled={deleting}
                 className="px-4 py-2 text-sm font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
               >
@@ -5149,7 +5357,7 @@ export default function IssueDetailPage() {
                 {deleting ? (
                   <><div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" /> Deleting…</>
                 ) : (
-                  <><Trash2 size={13} /> Delete issue</>
+                  <><Trash2 size={13} /> Delete ticket</>
                 )}
               </button>
             </div>
@@ -5197,7 +5405,7 @@ export default function IssueDetailPage() {
  * which is what made any open dropdown or an in-progress scroll visibly
  * flicker/jump. Owning `slaNow` here instead means that per-second
  * re-render is contained to just this panel. */
-function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, handleSlaWaiver, viewDept }: {
+function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, handleSlaWaiver, viewDept, waiverUi }: {
   issue: any;
   slaExpanded: boolean;
   setSlaExpanded: React.Dispatch<React.SetStateAction<boolean>>;
@@ -5205,7 +5413,41 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
   slaWaiverBusyId: string | null;
   handleSlaWaiver: (policyId: string, waive: boolean) => void;
   viewDept?: string;
+  // Inline reason/confirm step for waiving or removing a waiver (replaces prompt()/confirm()).
+  waiverUi?: {
+    pending: { policyId: string; waive: boolean } | null;
+    reason: string;
+    setReason: (v: string) => void;
+    error: string;
+    confirm: () => void;
+    cancel: () => void;
+  };
 }) {
+  const renderWaiverConfirm = (policyId: string) => {
+    if (!waiverUi?.pending || waiverUi.pending.policyId !== policyId) return null;
+    const busy = slaWaiverBusyId === policyId;
+    return (
+      <div className="mt-1.5 flex flex-col gap-1">
+        {waiverUi.pending.waive ? (
+          <input value={waiverUi.reason} onChange={e => waiverUi.setReason(e.target.value)} autoFocus
+            onKeyDown={e => { if (e.key === 'Enter') waiverUi.confirm(); if (e.key === 'Escape') waiverUi.cancel(); }}
+            placeholder="Optional: why is this breach being waived?"
+            className="border border-gray-300 rounded px-2 py-1 text-[11px] focus:outline-none focus:border-indigo-400 w-full" />
+        ) : (
+          <p className="text-[10.5px] text-gray-600">Remove this waiver? The ticket will read as breached again.</p>
+        )}
+        <div className="flex gap-1.5">
+          <button onClick={waiverUi.confirm} disabled={busy}
+            className="text-[10.5px] font-semibold bg-indigo-600 text-white px-2 py-0.5 rounded hover:bg-indigo-700 disabled:opacity-50">
+            {busy ? 'Saving…' : 'Confirm'}
+          </button>
+          <button onClick={waiverUi.cancel} disabled={busy}
+            className="text-[10.5px] text-gray-500 px-2 py-0.5 rounded hover:bg-gray-100">Cancel</button>
+        </div>
+        {waiverUi.error && <p className="text-[10.5px] text-red-600">{waiverUi.error}</p>}
+      </div>
+    );
+  };
   const [slaNow, setSlaNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setSlaNow(Date.now()), 1000);
@@ -5702,6 +5944,7 @@ function SlaPanel({ issue, slaExpanded, setSlaExpanded, user, slaWaiverBusyId, h
                               </button>
                             </div>
                           ))}
+                          {user?.role === 'admin' && renderWaiverConfirm(s.policyId)}
                         </div>
                       );
                     })}
@@ -5927,7 +6170,10 @@ function DepartmentField({ issueKey, currentDepartment, spaceKey, spaceId, curre
         <button
           onClick={() => !saving && canEdit && setShowDrop(s => !s)}
           disabled={!canEdit}
-          title={canEdit ? undefined : 'This ticket has moved to another queue — only that queue can change its department'}
+          title={canEdit ? undefined : currentDepartment
+            // Locked because a department is already set: point to the real way to move it.
+            ? "To move this ticket, change Status to 'Routed to <team>'."
+            : 'This ticket has moved to another queue — only that queue can change its department'}
           className={`flex items-center gap-1.5 rounded-md px-1.5 py-1 -ml-1.5 transition-colors w-full text-left ${canEdit ? 'hover:bg-gray-50' : 'cursor-not-allowed opacity-70'}`}
         >
           {displayDept ? (
@@ -6079,7 +6325,7 @@ function DepartmentField({ issueKey, currentDepartment, spaceKey, spaceId, curre
 
 function PropRow({ label, children, pinned, onPin, required }: { label: string; children: React.ReactNode; pinned?: boolean; onPin?: () => void; required?: boolean }) {
   return (
-    <div className={`grid grid-cols-[100px_1fr] items-center min-h-[32px] py-1 border-b border-gray-100 last:border-0 group relative ${pinned ? 'bg-blue-50/40' : ''}`}>
+    <div data-prop-label={label} className={`grid grid-cols-[100px_1fr] items-center min-h-[32px] py-1 border-b border-gray-100 last:border-0 group relative ${pinned ? 'bg-blue-50/40' : ''}`}>
       <div className="flex items-center gap-1 self-start pt-[7px]">
         <span className="text-[12px] font-medium text-[#6B778C] leading-none">
           {label}
@@ -6089,13 +6335,14 @@ function PropRow({ label, children, pinned, onPin, required }: { label: string; 
           <button
             onClick={onPin}
             title={pinned ? 'Unpin' : 'Pin field'}
+            aria-label={pinned ? `Unpin ${label}` : `Pin ${label}`}
             className={`flex-shrink-0 transition-all ${pinned ? 'text-blue-500' : 'opacity-0 group-hover:opacity-100 text-gray-300 hover:text-gray-500'}`}
           >
-            <Pin size={9} />
+            <Pin size={12} />
           </button>
         )}
       </div>
-      <div className="min-w-0">{children}</div>
+      <div data-prop-value className="min-w-0">{children}</div>
     </div>
   );
 }
@@ -6186,8 +6433,23 @@ function Dropdown({ children, onClose, width = 'w-52', align = 'left-0' }: { chi
         onClose();
       }
     };
+    // Escape closes; any page scroll (outside the panel's own list) closes too,
+    // since the panel is position:fixed and would otherwise drift off its trigger.
+    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const openedAt = Date.now();
+    const handleScroll = (e: Event) => {
+      if (Date.now() - openedAt < 250) return; // ignore autofocus-induced scroll on open
+      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
+      onClose();
+    };
     document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
   }, [onClose]);
 
   if (!pos) return <div ref={anchorRef} />;
