@@ -35,6 +35,28 @@ const SCORE_TIER_STYLE: Record<string, string> = {
   '':    'bg-gray-50 text-gray-500',
 };
 
+// One date format for every MBR table and export, e.g. "22 Dec 2026".
+const DATE_FMT: Intl.DateTimeFormatOptions = { day: '2-digit', month: 'short', year: 'numeric' };
+function fmtDate(d: string | number | Date | null | undefined): string {
+  return d ? new Date(d).toLocaleDateString('en-GB', DATE_FMT) : '';
+}
+function fmtDateTime(d: string | number | Date | null | undefined): string {
+  return d ? new Date(d).toLocaleString('en-GB', { ...DATE_FMT, hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+type DownloadNotice = { tone: 'error' | 'warn'; text: string } | null;
+function DownloadNoticeBanner({ notice, onClose }: { notice: DownloadNotice; onClose: () => void }) {
+  if (!notice) return null;
+  const red = notice.tone === 'error';
+  return (
+    <div className={`${red ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'} border rounded-xl px-4 py-3 flex items-start gap-3`}>
+      <AlertTriangle size={18} className={`${red ? 'text-red-500' : 'text-amber-500'} flex-shrink-0 mt-0.5`} />
+      <p className={`flex-1 text-[12.5px] ${red ? 'text-red-700' : 'text-amber-800'}`}>{notice.text}</p>
+      <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={14} /></button>
+    </div>
+  );
+}
+
 function Card({ label, value, tone, icon, sub }: { label: string; value: React.ReactNode; tone?: 'warn' | 'bad'; icon: React.ReactNode; sub?: string }) {
   const valueColor = tone === 'bad' ? 'text-red-600' : tone === 'warn' ? 'text-amber-600' : 'text-gray-800';
   return (
@@ -127,6 +149,7 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
   const [totalMatched, setTotalMatched] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<DownloadNotice>(null);
   const [downloading, setDownloading] = useState(false);
   // Guards against an earlier, slower fetch (e.g. the empty-date-range
   // request every MBR page load fires first, which can pull 15,000+ tickets
@@ -212,8 +235,9 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
 
   return (
     <div className="space-y-6">
+      <DownloadNoticeBanner notice={downloadNotice} onClose={() => setDownloadNotice(null)} />
       <p className="text-[12px] text-gray-400 -mt-2">
-        Live data, scoped to the date range above. First response SLA breached always reads 0/0 (not tracked in this app). Hygiene score starts at 100 and loses points for stale, missing-detail and overdue open tickets, and for resolved tickets without a proper closing status, a screenshot, an RCA/Fix Description or a real closing comment.
+        Live data, scoped to the date range above. First response SLA is not tracked in this app. Hygiene score starts at 100 and loses points for stale, missing-detail and overdue open tickets, and for resolved tickets without a proper closing status, a screenshot, an RCA/Fix Description or a real closing comment.
         {isEntSmb && ' Overall Score is an average of Summary Quality, Description Quality, SLA Compliance, Closing Comments, and Screenshot Evidence (0-10 each, /100 total) — hover a score for the breakdown. Its color tier (green ≥80, amber ≥60) and its Good/Poor label (≥85) use different cutoffs on purpose.'}
       </p>
 
@@ -234,7 +258,7 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
           value={<button onClick={() => openDrill('resolved', person || undefined, `Resolved tickets — ${person ? (people.find((p) => p.email === person)?.name || person) : 'All'}`)} className="hover:underline">{summary.resolved}</button>} />
         <Card label="Resolution SLA breached" icon={<AlertTriangle size={22} />} tone={summary.rbBreached > 0 ? 'bad' : undefined}
           value={<button onClick={() => openDrill('rb', person || undefined, `Resolution SLA breached — ${person ? (people.find((p) => p.email === person)?.name || person) : 'All'}`)} className="hover:underline">{summary.rbBreached} / {summary.rbTracked}</button>} />
-        <Card label="First response SLA breached" value={`${summary.frbBreached} / ${summary.frbTracked}`} icon={<AlertTriangle size={22} />} tone={summary.frbBreached > 0 ? 'bad' : undefined} />
+        <Card label="First response SLA breached" value={<span className="text-[16px] font-semibold text-gray-400">Not tracked</span>} icon={<AlertTriangle size={22} />} />
       </div>
 
       {/* Hygiene / closing-comment / RCA compliance — same formula as the By Department tab (ENT/SMB show Overall Score instead) */}
@@ -337,6 +361,7 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
                 // same intentional double-credit the Total tickets column itself
                 // already reflects, not a duplicate bug.
                 setDownloading(true);
+                setDownloadNotice(null);
                 try {
                   const targets = person ? people.filter((p) => p.email === person) : people;
                   const perPerson = await Promise.all(targets.map((p) =>
@@ -351,9 +376,9 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
                       rows.push([
                         p.name, p.email,
                         t.key, t.project, t.assignee, t.status, t.summary, t.reporter,
-                        t.created ? new Date(t.created).toLocaleString() : '',
-                        t.updated ? new Date(t.updated).toLocaleString() : '',
-                        t.resolved ? new Date(t.resolved).toLocaleString() : '',
+                        fmtDateTime(t.created),
+                        fmtDateTime(t.updated),
+                        fmtDateTime(t.resolved),
                         t.rb === true ? 'Yes' : t.rb === false ? 'No' : 'N/A',
                         t.matchedViaPersonHistory ? 'Yes' : 'No',
                       ]);
@@ -365,10 +390,10 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
                     rows,
                   );
                   if (truncated.length) {
-                    alert(`Some people had more tickets than could be exported in one go: ${truncated.join(', ')}. Narrow the date range and retry for those.`);
+                    setDownloadNotice({ tone: 'warn', text: `Some people had more tickets than could be exported in one go: ${truncated.join(', ')}. Narrow the date range and retry for those.` });
                   }
                 } catch (err: any) {
-                  alert(err?.message || 'Download failed. Please try again.');
+                  setDownloadNotice({ tone: 'error', text: err?.message || 'Download failed. Please try again.' });
                 } finally {
                   setDownloading(false);
                 }
@@ -543,10 +568,10 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
                     </td>
                     <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.reporter}</td>
                     <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.status}</td>
-                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate">{t.summary}</td>
-                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.created).toLocaleDateString()}</td>
-                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.updated).toLocaleDateString()}</td>
-                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? new Date(t.resolved).toLocaleDateString() : '—'}</td>
+                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate" title={t.summary}>{t.summary}</td>
+                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.created)}</td>
+                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.updated)}</td>
+                    <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? fmtDate(t.resolved) : '—'}</td>
                     <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.responseTimeHours === null || t.responseTimeHours === undefined ? '—' : formatHms(t.responseTimeHours)}</td>
                     <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolutionHours === null || t.resolutionHours === undefined ? '—' : formatHms(t.resolutionHours)}</td>
                     <td className="px-3 py-1.5 border-b border-gray-100">
@@ -654,10 +679,10 @@ function TeamTab({ team, dateFrom, dateTo, staleDays }: { team: 'eng' | 'qa' | '
                           )}
                         </td>
                         <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.status}</td>
-                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate">{t.summary}</td>
-                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.created).toLocaleDateString()}</td>
-                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.updated).toLocaleDateString()}</td>
-                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? new Date(t.resolved).toLocaleDateString() : '—'}</td>
+                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate" title={t.summary}>{t.summary}</td>
+                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.created)}</td>
+                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.updated)}</td>
+                        <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? fmtDate(t.resolved) : '—'}</td>
                         <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.responseTimeHours === null || t.responseTimeHours === undefined ? '—' : formatHms(t.responseTimeHours)}</td>
                         <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolutionHours === null || t.resolutionHours === undefined ? '—' : formatHms(t.resolutionHours)}</td>
                       </tr>
@@ -689,6 +714,7 @@ export default function MbrPage() {
   const [totalMatched, setTotalMatched] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<DownloadNotice>(null);
   const [downloading, setDownloading] = useState(false);
   const [sortKey, setSortKey] = useState<keyof PersonRow>('hygieneScore');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -826,6 +852,9 @@ export default function MbrPage() {
           )}
         </div>
 
+        {topTab === 'department' && downloadNotice && (
+          <div className="mb-4"><DownloadNoticeBanner notice={downloadNotice} onClose={() => setDownloadNotice(null)} /></div>
+        )}
         {topTab !== 'department' ? (
           <TeamTab team={topTab} dateFrom={dateFrom} dateTo={dateTo} staleDays={staleDays} />
         ) : loading ? (
@@ -909,6 +938,7 @@ export default function MbrPage() {
                       // missing from an export built off it — this fetches its own
                       // copy with export=1, which lifts that cap instead.
                       setDownloading(true);
+                      setDownloadNotice(null);
                       try {
                         const d = await api.getMbrData(department || undefined, dateFrom || undefined, dateTo || undefined, staleDays, true);
                         const emailByName = new Map(people.map((p) => [p.name.toLowerCase(), p.email] as const));
@@ -918,9 +948,9 @@ export default function MbrPage() {
                             t.assignee || 'Unassigned',
                             emailByName.get((t.assignee || '').toLowerCase()) || '',
                             t.dept, t.key, t.project, t.status, t.summary, t.reporter,
-                            t.created ? new Date(t.created).toLocaleString() : '',
-                            t.updated ? new Date(t.updated).toLocaleString() : '',
-                            t.resolved ? new Date(t.resolved).toLocaleString() : '',
+                            fmtDateTime(t.created),
+                            fmtDateTime(t.updated),
+                            fmtDateTime(t.resolved),
                             t.slaBreached ? 'Yes' : 'No',
                           ]);
                         downloadCsv(
@@ -929,10 +959,10 @@ export default function MbrPage() {
                           rows,
                         );
                         if (d.totalMatched > d.tickets.length) {
-                          alert(`Exported ${d.tickets.length.toLocaleString()} of ${d.totalMatched.toLocaleString()} matching tickets. Narrow the date range or pick a department to export everything.`);
+                          setDownloadNotice({ tone: 'warn', text: `Exported ${d.tickets.length.toLocaleString()} of ${d.totalMatched.toLocaleString()} matching tickets. Narrow the date range or pick a department to export everything.` });
                         }
                       } catch (err: any) {
-                        alert(err?.message || 'Download failed. Please try again.');
+                        setDownloadNotice({ tone: 'error', text: err?.message || 'Download failed. Please try again.' });
                       } finally {
                         setDownloading(false);
                       }
@@ -1037,10 +1067,10 @@ export default function MbrPage() {
                           <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.assignee}</td>
                           <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.reporter}</td>
                           <td className="px-3 py-1.5 border-b border-gray-100 text-gray-600">{t.status}</td>
-                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate">{t.summary}</td>
-                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.created).toLocaleDateString()}</td>
-                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{new Date(t.updated).toLocaleDateString()}</td>
-                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? new Date(t.resolved).toLocaleDateString() : '—'}</td>
+                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-800 max-w-[360px] truncate" title={t.summary}>{t.summary}</td>
+                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.created)}</td>
+                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{fmtDate(t.updated)}</td>
+                          <td className="px-3 py-1.5 border-b border-gray-100 text-gray-500">{t.resolved ? fmtDate(t.resolved) : '—'}</td>
                           <td className="px-3 py-1.5 border-b border-gray-100">
                             {t.slaBreached ? <span className="font-semibold text-red-600">Yes</span> : <span className="font-medium text-green-600">No</span>}
                           </td>

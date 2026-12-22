@@ -128,6 +128,7 @@ export function KbDocumentEditor({
   const [pending, setPending] = useState<PendingUpload[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const active = pending.some((p) => !p.error);
@@ -157,13 +158,14 @@ export function KbDocumentEditor({
   };
 
   const remove = async (f: KbFile) => {
+    setConfirmRemoveId(null);
     if (!articleId) return;
     setRemovingId(f.id); setError(null);
     try {
       await api.deleteKbFile(articleId, f.id);
       onFilesChange(filesRef.current.filter((x) => x.id !== f.id));
     } catch (e: any) {
-      setError(e?.message || 'Failed to remove document');
+      setError(`Could not remove "${f.filename}": ${e?.message || 'request failed'}`);
     }
     setRemovingId(null);
   };
@@ -205,14 +207,22 @@ export function KbDocumentEditor({
               <FileIcon kind={viewKindOf(f)} />
               <span className="min-w-0 flex-1 truncate text-[13px] text-gray-800" title={f.filename}>{f.filename}</span>
               <span className="text-[11px] text-gray-400">{formatSize(f.size)}</span>
-              <button
-                onClick={() => remove(f)}
-                disabled={removingId === f.id}
-                title="Remove document"
-                className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
-              >
-                <Trash2 size={14} />
-              </button>
+              {confirmRemoveId === f.id ? (
+                <span className="flex items-center gap-2 text-[12px] text-red-700">
+                  Remove?
+                  <button onClick={() => remove(f)} className="font-semibold hover:underline">Remove</button>
+                  <button onClick={() => setConfirmRemoveId(null)} className="text-gray-500 hover:underline">Cancel</button>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setConfirmRemoveId(f.id)}
+                  disabled={removingId === f.id}
+                  title="Remove document"
+                  className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
             </li>
           ))}
           {pending.map((u) => (

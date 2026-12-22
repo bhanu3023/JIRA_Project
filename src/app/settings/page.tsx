@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import LiveActivity from '@/components/settings/LiveActivity';
@@ -157,6 +158,38 @@ interface Site {
 }
 
 const PRIVILEGED_ROLES = ['admin'];
+// Settings views every signed-in user may open (the rest are admin-only).
+const PERSONAL_VIEWS: SettingsView[] = ['main', 'general', 'notifications', 'api'];
+
+type SettingsMessage = { type: 'success' | 'error'; text: string } | null;
+
+function SettingsMessageBanner({ message }: { message: SettingsMessage }) {
+  if (!message) return null;
+  return message.type === 'error' ? (
+    <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+      <AlertCircle size={14} /> {message.text}
+    </div>
+  ) : (
+    <div className="mb-4 px-4 py-2.5 rounded-lg bg-green-50 border border-green-200 text-green-700 text-sm flex items-center gap-2">
+      <Check size={14} /> {message.text}
+    </div>
+  );
+}
+
+// Module-level so inputs inside keep focus while typing (a component defined
+// inside the page is re-created on every render and remounts its children).
+function SubPage({ title, onBack, message = null, children }: { title: string; onBack: () => void; message?: SettingsMessage; children: React.ReactNode }) {
+  return (
+    <div className="max-w-[900px] mx-auto px-6 py-6">
+      <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-700 mb-5">
+        <ArrowLeft size={14} /> Back to settings
+      </button>
+      <h1 className="text-xl font-semibold text-gray-900 mb-6">{title}</h1>
+      <SettingsMessageBanner message={message} />
+      {children}
+    </div>
+  );
+}
 
 // User Management "Status" is about real usage, not just whether the account
 // is switched on:
@@ -202,15 +235,6 @@ function SettingsContent() {
   const isPrivileged = PRIVILEGED_ROLES.includes(user?.role || '');
   const userPerms = can.bind(null, user?.role);
 
-  // Redirect non-admins away from the settings page
-  useEffect(() => {
-    if (user && !isPrivileged) {
-      router.replace('/dashboard');
-    }
-  }, [user, isPrivileged, router]);
-
-  if (!user || !isPrivileged) return null;
-
   const navigate = useCallback((v: SettingsView) => {
     setView(v);
     if (v === 'main') {
@@ -219,13 +243,23 @@ function SettingsContent() {
       router.replace(`/settings?section=${v}`);
     }
   }, [router]);
+
+  // Non-admins may use their personal settings; only admin sections send them back to the menu.
+  const isPersonalView = PERSONAL_VIEWS.includes(view);
+  useEffect(() => {
+    if (user && !isPrivileged && !isPersonalView) navigate('main');
+  }, [user, isPrivileged, isPersonalView, navigate]);
+
   const [users, setUsers] = useState<any[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [spaces, setSpaces] = useState<any[]>([]);
   const [newUser, setNewUser] = useState({ email: '', firstName: '', lastName: '', role: 'developer' });
   const [profileForm, setProfileForm] = useState({ firstName: '', lastName: '' });
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessageState] = useState<SettingsMessage>(null);
+  // setMessage('text') = success; setMessage('text', 'error') = red error; setMessage('') clears.
+  const setMessage = (text: string, type: 'success' | 'error' = 'success') =>
+    setMessageState(text ? { type, text } : null);
   // User management state
   // Jira-style stacked toast cards (bottom-left, auto-dismiss) for user-
   // management actions -- role change, deactivate/activate, delete used to
@@ -243,6 +277,7 @@ function SettingsContent() {
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inviteForm, setInviteForm] = useState({ email: '', firstName: '', lastName: '', role: 'developer' });
   const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState('');
   const invitingRef = useRef(false);
   const usersLastFetchRef = useRef(0);
   const [openUserMenu, setOpenUserMenu] = useState<string | null>(null);
@@ -268,6 +303,8 @@ function SettingsContent() {
   const [fieldMenuPos, setFieldMenuPos] = useState<{ top: number } | null>(null);
   const [fieldBoardModal, setFieldBoardModal] = useState<string | null>(null);
   const [fieldDetailName, setFieldDetailName] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState('');
+  const [fieldDeleteConfirm, setFieldDeleteConfirm] = useState<string | null>(null);
   // Edit options modal
   const [editOptionsField, setEditOptionsField] = useState<{ id: string; name: string; type: string; options: string[] } | null>(null);
   const [editOptionsItems, setEditOptionsItems] = useState<string[]>([]);
@@ -336,6 +373,9 @@ function SettingsContent() {
     fetch('/api/app-settings').then(r => r.ok ? r.json() : {}).then((s: any) => {
       if (s?.app_url) setAppUrl(s.app_url);
       else setAppUrl(window.location.origin);
+      if (s?.sites) {
+        try { const saved = JSON.parse(s.sites); if (Array.isArray(saved) && saved.length) setSites(saved); } catch { /* keep default */ }
+      }
     }).catch(() => setAppUrl(window.location.origin));
   }, []);
 
@@ -415,7 +455,7 @@ function SettingsContent() {
       loadUsers(true);
       setMessage('User created successfully');
       setTimeout(() => setMessage(''), 3000);
-    } catch (err: any) { setMessage(err.message); }
+    } catch (err: any) { setMessage(err?.message || 'Could not create the user', 'error'); }
   };
 
   const handleRenameUser = async (userId: string, fullName: string) => {
@@ -512,16 +552,20 @@ function SettingsContent() {
       if (user) await api.updateUser(user.id, profileForm);
       setMessage('Profile updated');
       setTimeout(() => setMessage(''), 3000);
-    } catch (err: any) { setMessage(err.message); }
+    } catch (err: any) { setMessage(err?.message || 'Could not save your profile', 'error'); }
     setSaving(false);
   };
+
+  // All hooks are above this line, so hook order never changes between renders.
+  if (!user) return null;
+  if (!isPrivileged && !isPersonalView) return null;
 
   // Main settings menu
   if (view === 'main') {
     return (
       <div className="max-w-[680px] mx-auto px-6 py-6">
         {/* Back button */}
-        <button onClick={() => window.history.back()}
+        <button onClick={() => router.push('/dashboard')}
           className="flex items-center gap-1.5 text-sm text-violet-600 hover:text-violet-800 mb-5 transition-colors font-medium">
           <ArrowLeft size={15} /> Back
         </button>
@@ -536,18 +580,22 @@ function SettingsContent() {
         {/* Personal settings — visible to all */}
         <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2 px-1">Personal</p>
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm divide-y divide-gray-100 mb-6">
-          <SettingsMenuItem icon={<User size={18} />} iconBg="bg-violet-100 text-violet-600" title="General settings" desc="Manage language, time zone, and other personal preferences" onClick={() => navigate('general')} />
+          <SettingsMenuItem icon={<User size={18} />} iconBg="bg-violet-100 text-violet-600" title="General settings" desc="Manage your name and profile" onClick={() => navigate('general')} />
           <SettingsMenuItem icon={<Bell size={18} />} iconBg="bg-blue-100 text-blue-600" title="Notification Settings" desc="Manage email and in-app Notification options" onClick={() => navigate('notifications')} />
           <SettingsMenuItem icon={<Zap size={18} />} iconBg="bg-amber-100 text-amber-600" title="API tokens" desc="Personal API tokens, and the Claude Desktop connections that can read your tickets" onClick={() => navigate('api')} />
         </div>
 
-        {/* Workspace — visible to all */}
-        <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2 px-1">Workspace</p>
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm divide-y divide-gray-100 mb-6">
-          <SettingsMenuItem icon={<Rocket size={18} />} iconBg="bg-orange-100 text-orange-600" title="Spaces" desc="Manage space settings, categories, and more" onClick={() => navigate('spaces')} />
-          <SettingsMenuItem icon={<Layers size={18} />} iconBg="bg-emerald-100 text-emerald-600" title="Work items" desc="Configure work types, Workflows, screens, fields, and more" onClick={() => navigate('work-items')} />
-          <SettingsMenuItem icon={<Link2 size={18} />} iconBg="bg-cyan-100 text-cyan-600" title="Connectors" desc="Connect to Slack, Microsoft Teams, webhooks, and more" onClick={() => navigate('connectors')} />
-        </div>
+        {/* Workspace — admin only */}
+        {isPrivileged && (
+          <>
+            <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2 px-1">Workspace</p>
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm divide-y divide-gray-100 mb-6">
+              <SettingsMenuItem icon={<Rocket size={18} />} iconBg="bg-orange-100 text-orange-600" title="Spaces" desc="Manage space settings, categories, and more" onClick={() => navigate('spaces')} />
+              <SettingsMenuItem icon={<Layers size={18} />} iconBg="bg-emerald-100 text-emerald-600" title="Work items" desc="Configure work types, Workflows, screens, fields, and more" onClick={() => navigate('work-items')} />
+              <SettingsMenuItem icon={<Link2 size={18} />} iconBg="bg-cyan-100 text-cyan-600" title="Connectors" desc="Connect to Slack, Microsoft Teams, webhooks, and more" onClick={() => navigate('connectors')} />
+            </div>
+          </>
+        )}
 
         {/* Administration — admin only */}
         {isPrivileged && (
@@ -565,26 +613,10 @@ function SettingsContent() {
     );
   }
 
-  // Subpage wrapper
-  const SubPage = ({ title, children }: { title: string; children: React.ReactNode }) => (
-    <div className="max-w-[900px] mx-auto px-6 py-6">
-      <button onClick={() => navigate('main')} className="flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-700 mb-5">
-        <ArrowLeft size={14} /> Back to settings
-      </button>
-      <h1 className="text-xl font-semibold text-gray-900 mb-6">{title}</h1>
-      {message && (
-        <div className="mb-4 px-4 py-2.5 rounded-lg bg-green-50 border border-green-200 text-green-700 text-sm flex items-center gap-2">
-          <Check size={14} /> {message}
-        </div>
-      )}
-      {children}
-    </div>
-  );
-
   // General Settings
   if (view === 'general') {
     return (
-      <SubPage title="General settings">
+      <SubPage onBack={() => navigate('main')} message={message} title="General settings">
         <div className="bg-white border border-gray-200 rounded-lg">
           <div className="p-6 border-b border-gray-100">
             <h3 className="text-sm font-semibold text-gray-900 mb-4">Profile</h3>
@@ -615,47 +647,6 @@ function SettingsContent() {
             </div>
           </div>
 
-          <div className="p-6 border-b border-gray-100">
-            <h3 className="text-sm font-semibold text-gray-900 mb-3">Preferences</h3>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-700">Language</p>
-                  <p className="text-xs text-gray-400">Display language for the interface</p>
-                </div>
-                <select className="input-field w-44 text-sm">
-                  <option>English (US)</option>
-                  <option>English (UK)</option>
-                </select>
-              </div>
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-700">Time zone</p>
-                  <p className="text-xs text-gray-400">Used for dates and times</p>
-                </div>
-                <select className="input-field w-44 text-sm">
-                  <option>UTC</option>
-                  <option>America/New_York</option>
-                  <option>America/Chicago</option>
-                  <option>America/Los_Angeles</option>
-                  <option>Asia/Kolkata</option>
-                  <option>Europe/London</option>
-                </select>
-              </div>
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-gray-700">Theme</p>
-                  <p className="text-xs text-gray-400">Choose light or dark appearance</p>
-                </div>
-                <select className="input-field w-44 text-sm">
-                  <option>Light</option>
-                  <option>Dark</option>
-                  <option>System</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
           <div className="p-6 flex justify-end">
             <button onClick={handleProfileSave} disabled={saving} className="bg-blue-600 text-white text-sm font-medium px-4 py-2 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors">
               {saving ? 'Saving...' : 'Save changes'}
@@ -679,7 +670,7 @@ function SettingsContent() {
   // System Settings
   if (view === 'system') {
     return (
-      <SubPage title="System">
+      <SubPage onBack={() => navigate('main')} message={message} title="System">
         <div className="space-y-4">
           <div className="bg-white border border-gray-200 rounded-lg">
             <div className="px-6 py-4 border-b border-gray-100">
@@ -737,7 +728,7 @@ function SettingsContent() {
   // Apps
   if (view === 'apps') {
     return (
-      <SubPage title="CloudFuze apps">
+      <SubPage onBack={() => navigate('main')} message={message} title="CloudFuze apps">
         <div className="bg-white border border-gray-200 rounded-lg divide-y divide-gray-100">
           {[
             { name: 'Automation Engine', desc: 'Automate workflows with triggers, conditions, and actions', status: 'active' },
@@ -773,18 +764,18 @@ function SettingsContent() {
   // Spaces Management
   if (view === 'spaces') {
     return (
-      <SubPage title="Spaces">
+      <SubPage onBack={() => navigate('main')} message={message} title="Spaces">
         <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
           <div className="px-6 py-3 border-b border-gray-100 bg-gray-50 flex items-center">
             <span className="text-xs font-medium text-gray-500 uppercase w-12">Icon</span>
             <span className="text-xs font-medium text-gray-500 uppercase w-32">Key</span>
             <span className="text-xs font-medium text-gray-500 uppercase flex-1">Name</span>
             <span className="text-xs font-medium text-gray-500 uppercase w-32">Type</span>
-            <span className="text-xs font-medium text-gray-500 uppercase w-20 text-center">Issues</span>
+            <span className="text-xs font-medium text-gray-500 uppercase w-20 text-center">Tickets</span>
             <span className="text-xs font-medium text-gray-500 uppercase w-20 text-center">Members</span>
           </div>
           {spaces.map(space => (
-            <div key={space.id} className="flex items-center px-6 py-3 border-b border-gray-50 hover:bg-gray-50 transition-colors">
+            <Link key={space.id} href={`/spaces/${space.key}/settings`} title={`Open ${space.name} settings`} className="flex items-center px-6 py-3 border-b border-gray-50 hover:bg-gray-50 transition-colors">
               <div className="w-12 flex-shrink-0">
                 <div className={`w-7 h-7 rounded flex items-center justify-center text-[10px] font-bold text-white ${
                   space.type === 'scrum' ? 'bg-blue-500' : space.type === 'kanban' ? 'bg-purple-500' : 'bg-green-500'
@@ -795,7 +786,7 @@ function SettingsContent() {
               <span className="text-xs capitalize text-gray-500 w-32 flex-shrink-0">{space.type === 'service_desk' ? 'Service Desk' : space.type}</span>
               <span className="text-sm text-gray-600 w-20 text-center flex-shrink-0">{space.issueCount || 0}</span>
               <span className="text-sm text-gray-600 w-20 text-center flex-shrink-0">{space.memberCount || 0}</span>
-            </div>
+            </Link>
           ))}
         </div>
       </SubPage>
@@ -830,7 +821,7 @@ function SettingsContent() {
       checkboxes: 'Allow users to select multiple values from a list of checkboxes.',
       date: 'Allow users to enter a date using a date picker.',
       datetime: 'Allow users to enter a date and time using a date-time picker.',
-      labels: 'Allow users to add labels to issues.',
+      labels: 'Allow users to add labels to tickets.',
       number: 'Allow users to enter a numeric value.',
       paragraph: 'Allow users to enter multi-line text with rich formatting.',
       radio: 'Allow users to select a single value from a list of radio buttons.',
@@ -847,7 +838,7 @@ function SettingsContent() {
     const SYSTEM_FIELDS = [
       { name: 'Summary',          type: 'Text',          required: true,  custom: false },
       { name: 'Description',      type: 'Rich text',     required: false, custom: false },
-      { name: 'Type',             type: 'Issue type',    required: true,  custom: false },
+      { name: 'Type',             type: 'Ticket type',   required: true,  custom: false },
       { name: 'Priority',         type: 'Priority',      required: false, custom: false },
       { name: 'Status',           type: 'Status',        required: true,  custom: false },
       { name: 'Assignee',         type: 'User',          required: false, custom: false },
@@ -856,7 +847,7 @@ function SettingsContent() {
       { name: 'Sprint',           type: 'Sprint',        required: false, custom: false },
       { name: 'Story Points',     type: 'Number',        required: false, custom: true  },
       { name: 'Due Date',         type: 'Date',          required: false, custom: false },
-      { name: 'Parent',           type: 'Issue link',    required: false, custom: false },
+      { name: 'Parent',           type: 'Ticket link',   required: false, custom: false },
       { name: 'Attachments',      type: 'Attachment',    required: false, custom: false },
       // Jira-migrated fields stored as native columns on Issue model
       { name: 'Work Type',              type: 'Select List (single choice)',      required: false, custom: true },
@@ -930,6 +921,12 @@ function SettingsContent() {
 
         {/* Main content */}
         <div className="flex-1 overflow-auto bg-gray-50 p-6">
+          {fieldError && (
+            <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+              <AlertCircle size={14} /> <span className="flex-1">{fieldError}</span>
+              <button onClick={() => setFieldError('')} className="text-red-400 hover:text-red-600"><X size={14} /></button>
+            </div>
+          )}
 
           {/* ── Fields ── */}
           {workTab === 'fields' && (() => {
@@ -963,7 +960,9 @@ function SettingsContent() {
                 const newCreateIds = newSpaceIds.includes(sp.id)
                   ? (cur.createIssueSpaceIds.includes(sp.id) ? cur.createIssueSpaceIds : [...cur.createIssueSpaceIds, sp.id])
                   : cur.createIssueSpaceIds.filter(id => id !== sp.id);
+                const prevConfig = migratedFieldConfig;
                 saveMigratedFieldConfig({ ...migratedFieldConfig, [fieldName]: { spaceIds: newSpaceIds, createIssueSpaceIds: newCreateIds } });
+                setFieldError('');
                 // Also persist to DB: find existing CF by name or create it
                 (async () => {
                   try {
@@ -991,7 +990,10 @@ function SettingsContent() {
                       await api.updateCustomFieldSpaces(existingId, newSpaceIds, newCreateIds);
                       setCustomFields(prev => prev.map(f => f.id === existingId ? { ...f, spaceIds: newSpaceIds, createIssueSpaceIds: newCreateIds } : f));
                     }
-                  } catch { /* non-critical */ }
+                  } catch (err: any) {
+                    saveMigratedFieldConfig(prevConfig);
+                    setFieldError(`Could not update boards for "${fieldName}": ${err?.message || 'save failed'}`);
+                  }
                 })();
                 return;
               }
@@ -1003,7 +1005,11 @@ function SettingsContent() {
                 ? (cf.createIssueSpaceIds.includes(sp.id) ? cf.createIssueSpaceIds : [...cf.createIssueSpaceIds, sp.id])
                 : cf.createIssueSpaceIds.filter(id => id !== sp.id);
               setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, spaceIds: newSpaceIds, createIssueSpaceIds: newCreateIds } : f));
-              api.updateCustomFieldSpaces(cf.id, newSpaceIds, newCreateIds).catch(() => {});
+              setFieldError('');
+              api.updateCustomFieldSpaces(cf.id, newSpaceIds, newCreateIds).catch((err: any) => {
+                setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, spaceIds: cf.spaceIds, createIssueSpaceIds: cf.createIssueSpaceIds } : f));
+                setFieldError(`Could not update boards for "${fieldName}": ${err?.message || 'save failed'}`);
+              });
             };
 
             const toggleCreateIssueForField = (fieldName: string, spaceKey: string) => {
@@ -1013,7 +1019,9 @@ function SettingsContent() {
                 const allSpaceIds = spaces.map(s => s.id);
                 const cur = migratedFieldConfig[fieldName] || { spaceIds: allSpaceIds, createIssueSpaceIds: [] };
                 const newCreateIds = cur.createIssueSpaceIds.includes(sp.id) ? cur.createIssueSpaceIds.filter(id => id !== sp.id) : [...cur.createIssueSpaceIds, sp.id];
+                const prevConfig = migratedFieldConfig;
                 saveMigratedFieldConfig({ ...migratedFieldConfig, [fieldName]: { ...cur, createIssueSpaceIds: newCreateIds } });
+                setFieldError('');
                 // Persist to API (create field if it doesn't exist yet)
                 const fieldTypeMap: Record<string, string> = {
                   'Product Type': 'select', 'Combination': 'select-multi',
@@ -1033,7 +1041,10 @@ function SettingsContent() {
                       await api.updateCustomFieldSpaces(existingId, cf.spaceIds, newCreateIds);
                       setCustomFields(prev => prev.map(f => f.id === existingId ? { ...f, createIssueSpaceIds: newCreateIds } : f));
                     }
-                  } catch { /* non-critical */ }
+                  } catch (err: any) {
+                    saveMigratedFieldConfig(prevConfig);
+                    setFieldError(`Could not update Create ticket for "${fieldName}": ${err?.message || 'save failed'}`);
+                  }
                 })();
                 return;
               }
@@ -1041,7 +1052,11 @@ function SettingsContent() {
               if (!cf) return;
               const newCreateIds = cf.createIssueSpaceIds.includes(sp.id) ? cf.createIssueSpaceIds.filter(id => id !== sp.id) : [...cf.createIssueSpaceIds, sp.id];
               setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, createIssueSpaceIds: newCreateIds } : f));
-              api.updateCustomFieldSpaces(cf.id, cf.spaceIds, newCreateIds).catch(() => {});
+              setFieldError('');
+              api.updateCustomFieldSpaces(cf.id, cf.spaceIds, newCreateIds).catch((err: any) => {
+                setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, createIssueSpaceIds: cf.createIssueSpaceIds } : f));
+                setFieldError(`Could not update Create ticket for "${fieldName}": ${err?.message || 'save failed'}`);
+              });
             };
 
             // Lets an admin mark an EXISTING custom field required after the
@@ -1054,9 +1069,11 @@ function SettingsContent() {
               if (!cf) return;
               const newRequired = !cf.required;
               setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, required: newRequired } : f));
-              api.updateCustomField(cf.id, { required: newRequired }).catch(() => {
+              setFieldError('');
+              api.updateCustomField(cf.id, { required: newRequired }).catch((err: any) => {
                 // Roll back on failure so the UI doesn't lie about what's actually saved
                 setCustomFields(prev => prev.map(f => f.id === cf.id ? { ...f, required: cf.required } : f));
+                setFieldError(`Could not update "${fieldName}": ${err?.message || 'save failed'}`);
               });
             };
 
@@ -1381,16 +1398,24 @@ function SettingsContent() {
                                               <Layers size={13} className="text-gray-400" /> Edit options
                                             </button>
                                           )}
-                                          {f.id && (
-                                            <button onClick={() => {
-                                              api.deleteCustomField(f.id).then(() => {
-                                                setCustomFields(prev => prev.map(cf => cf.id === f.id ? {...cf, isDeleted: true} : cf));
-                                              }).catch(() => {});
-                                              setFieldOpenMenu(null);
-                                            }} className="w-full flex items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50">
+                                          {f.id && (fieldDeleteConfirm === f.id ? (
+                                            <div className="flex items-center gap-2 px-4 py-2 text-sm text-red-700">
+                                              Delete field?
+                                              <button onClick={() => {
+                                                setFieldError('');
+                                                api.deleteCustomField(f.id).then(() => {
+                                                  setCustomFields(prev => prev.map(cf => cf.id === f.id ? {...cf, isDeleted: true} : cf));
+                                                }).catch((err: any) => setFieldError(`Could not delete "${f.name}": ${err?.message || 'delete failed'}`));
+                                                setFieldDeleteConfirm(null);
+                                                setFieldOpenMenu(null);
+                                              }} className="font-semibold hover:underline">Yes</button>
+                                              <button onClick={() => setFieldDeleteConfirm(null)} className="text-gray-500 hover:underline">No</button>
+                                            </div>
+                                          ) : (
+                                            <button onClick={() => setFieldDeleteConfirm(f.id)} className="w-full flex items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50">
                                               <Trash2 size={13} /> Delete field
                                             </button>
-                                          )}
+                                          ))}
                                         </div>
                                       </>
                                     )}
@@ -1574,7 +1599,7 @@ function SettingsContent() {
                         <div className="grid items-center px-4 py-2 border-b border-gray-100 bg-gray-50" style={{ gridTemplateColumns: '1fr 80px 100px' }}>
                           <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wide">Space</span>
                           <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wide text-center">Board</span>
-                          <span className="text-[10px] font-semibold text-blue-600 uppercase tracking-wide text-center">Create Issue</span>
+                          <span className="text-[10px] font-semibold text-blue-600 uppercase tracking-wide text-center">Create Ticket</span>
                         </div>
                         <div className="px-2 py-1 space-y-0.5 max-h-72 overflow-y-auto">
                           {spaces.length === 0 && <p className="text-sm text-gray-400 text-center py-4">No boards found</p>}
@@ -1897,7 +1922,7 @@ function SettingsContent() {
               <div className="flex items-center justify-between mb-5">
                 <div>
                   <h1 className="text-xl font-bold text-gray-900">Field configurations</h1>
-                  <p className="text-sm text-gray-500 mt-0.5">Define which fields appear on each issue type</p>
+                  <p className="text-sm text-gray-500 mt-0.5">Define which fields appear on each ticket type</p>
                 </div>
                 <button className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-md transition-colors">
                   <Plus size={14} /> Add configuration
@@ -1908,7 +1933,7 @@ function SettingsContent() {
                   <thead className="border-b border-gray-200 bg-gray-50">
                     <tr>
                       <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Configuration name</th>
-                      <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Issue types</th>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Ticket types</th>
                       <th className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Fields</th>
                       <th className="px-5 py-3 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Actions</th>
                     </tr>
@@ -1946,7 +1971,7 @@ function SettingsContent() {
               <div className="flex items-center justify-between mb-5">
                 <div>
                   <h1 className="text-xl font-bold text-gray-900">Screens</h1>
-                  <p className="text-sm text-gray-500 mt-0.5">Screens define which fields appear when creating, editing, or transitioning issues</p>
+                  <p className="text-sm text-gray-500 mt-0.5">Screens define which fields appear when creating, editing, or transitioning tickets</p>
                 </div>
                 <button className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-md transition-colors">
                   <Plus size={14} /> Add screen
@@ -1991,7 +2016,7 @@ function SettingsContent() {
               <div className="flex items-center justify-between mb-5">
                 <div>
                   <h1 className="text-xl font-bold text-gray-900">Workflows</h1>
-                  <p className="text-sm text-gray-500 mt-0.5">Workflows define the lifecycle of issues across your boards</p>
+                  <p className="text-sm text-gray-500 mt-0.5">Workflows define the lifecycle of tickets across your boards</p>
                 </div>
               </div>
               <div className="space-y-4">
@@ -2052,7 +2077,7 @@ function SettingsContent() {
   // Marketplace
   if (view === 'marketplace') {
     return (
-      <SubPage title="Marketplace apps">
+      <SubPage onBack={() => navigate('main')} message={message} title="Marketplace apps">
         <div className="bg-white border border-gray-200 rounded-lg p-8 text-center">
           <div className="w-16 h-16 bg-gray-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <Box size={28} className="text-gray-400" />
@@ -2067,7 +2092,7 @@ function SettingsContent() {
   // Operations
   if (view === 'operations') {
     return (
-      <SubPage title="Operations">
+      <SubPage onBack={() => navigate('main')} message={message} title="Operations">
         <div className="space-y-4">
           <div className="bg-white border border-gray-200 rounded-lg">
             <div className="px-6 py-4 border-b border-gray-100">
@@ -2125,14 +2150,16 @@ function SettingsContent() {
       if (invitingRef.current) return;
       invitingRef.current = true;
       setInviting(true);
+      setInviteError('');
       try {
         // Create user in DB
         await api.createUser(inviteForm);
 
         // Send invite email via Microsoft 365 SMTP — called exactly once
+        let emailSent = false;
         try {
           const currentUser = useStore.getState().user;
-          await fetch('/api/users/invite', {
+          const inviteRes = await fetch('/api/users/invite', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -2146,14 +2173,16 @@ function SettingsContent() {
               invitedBy:  currentUser ? `${currentUser.firstName} ${currentUser.lastName}`.trim() : 'Admin',
             }),
           });
+          emailSent = inviteRes.ok;
         } catch { /* email sending failure should not block user creation */ }
 
         setInviteForm({ email: '', firstName: '', lastName: '', role: 'developer' });
         setShowInviteModal(false);
         loadUsers(true);
-        setMessage('User invited successfully — invite email sent to ' + inviteForm.email);
+        if (emailSent) setMessage('User invited successfully — invite email sent to ' + inviteForm.email);
+        else setMessage(`User added, but the invite email could not be sent to ${inviteForm.email}. Use "Resend invite" to try again.`, 'error');
         setTimeout(() => setMessage(''), 10000);
-      } catch (err: any) { setMessage(err.message); }
+      } catch (err: any) { setInviteError(err?.message || 'Could not invite this user'); }
       invitingRef.current = false;
       setInviting(false);
     };
@@ -2261,11 +2290,7 @@ function SettingsContent() {
           </div>
         )}
 
-        {message && (
-          <div className="mb-4 px-4 py-2.5 rounded-lg bg-green-50 border border-green-200 text-green-700 text-sm flex items-center gap-2">
-            <Check size={14} /> {message}
-          </div>
-        )}
+        <SettingsMessageBanner message={message} />
 
         {/* Tabs */}
         <div className="border-b border-gray-200 mb-5">
@@ -2699,12 +2724,12 @@ function SettingsContent() {
         {/* Invite Modal */}
         {showInviteModal && (
           <>
-            <div className="fixed inset-0 bg-black/40 z-50" onClick={() => setShowInviteModal(false)} />
+            <div className="fixed inset-0 bg-black/40 z-50" onClick={() => { setShowInviteModal(false); setInviteError(''); }} />
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
               <div className="bg-white rounded-lg shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
                 <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200">
                   <h2 className="text-base font-semibold text-gray-900">Invite user</h2>
-                  <button onClick={() => setShowInviteModal(false)} className="w-7 h-7 rounded hover:bg-gray-100 flex items-center justify-center text-gray-400">
+                  <button onClick={() => { setShowInviteModal(false); setInviteError(''); }} className="w-7 h-7 rounded hover:bg-gray-100 flex items-center justify-center text-gray-400">
                     <X size={15} />
                   </button>
                 </div>
@@ -2741,8 +2766,13 @@ function SettingsContent() {
                       ))}
                     </select>
                   </div>
+                  {inviteError && (
+                    <div className="px-3 py-2 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+                      <AlertCircle size={14} className="flex-shrink-0" /> {inviteError}
+                    </div>
+                  )}
                   <div className="flex justify-end gap-2 pt-1">
-                    <button type="button" onClick={() => setShowInviteModal(false)}
+                    <button type="button" onClick={() => { setShowInviteModal(false); setInviteError(''); }}
                       className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-md transition-colors">
                       Cancel
                     </button>
@@ -2913,15 +2943,16 @@ function SettingsContent() {
                   <button
                     onClick={async () => {
                       try {
-                        await fetch('/api/users/invite', { method: 'POST', headers: {
+                        const res = await fetch('/api/users/invite', { method: 'POST', headers: {
                           'Content-Type': 'application/json',
                           Authorization: `Bearer ${localStorage.getItem('jira_token') || ''}`,
                         },
                           body: JSON.stringify({ email: u.email, firstName: u.firstName, lastName: u.lastName, role: u.role,
                             invitedBy: `${user?.firstName} ${user?.lastName}`.trim() }) });
+                        if (!res.ok) throw new Error();
                         setMessage(`Invite resent to ${u.email}`);
                         setTimeout(() => setMessage(''), 10000);
-                      } catch { setMessage('Failed to resend invite'); }
+                      } catch { setMessage(`Could not resend the invite to ${u.email}`, 'error'); }
                     }}
                     className="flex-1 py-2 rounded-lg text-sm font-medium border border-blue-200 text-blue-600 hover:bg-blue-50 transition-colors">
                     Resend invite
@@ -2938,7 +2969,7 @@ function SettingsContent() {
   // Billing
   if (view === 'billing') {
     return (
-      <SubPage title="Billing">
+      <SubPage onBack={() => navigate('main')} message={message} title="Billing">
         <div className="bg-white border border-gray-200 rounded-lg">
           <div className="p-6 border-b border-gray-100">
             <div className="flex items-center justify-between mb-4">
@@ -2959,14 +2990,14 @@ function SettingsContent() {
               </div>
               <div className="bg-gray-50 rounded-lg p-4">
                 <p className="text-2xl font-bold text-gray-900">Unlimited</p>
-                <p className="text-xs text-gray-500 mt-0.5">Issues</p>
+                <p className="text-xs text-gray-500 mt-0.5">Tickets</p>
               </div>
             </div>
           </div>
           <div className="p-6">
             <h3 className="text-sm font-semibold text-gray-900 mb-3">Features included</h3>
             <div className="grid grid-cols-2 gap-2">
-              {['Unlimited issues', 'Scrum & Kanban boards', 'Sprint management', 'SLA tracking', 'Automation engine', 'JQL search', 'Reports & dashboards', 'File attachments', 'Role-based access', 'WebSocket real-time updates'].map((feature, idx) => (
+              {['Unlimited tickets', 'Scrum & Kanban boards', 'Sprint management', 'SLA tracking', 'Automation engine', 'JQL search', 'Reports & dashboards', 'File attachments', 'Role-based access', 'WebSocket real-time updates'].map((feature, idx) => (
                 <div key={idx} className="flex items-center gap-2 text-sm text-gray-700">
                   <Check size={14} className="text-green-500 flex-shrink-0" /> {feature}
                 </div>
@@ -2980,20 +3011,45 @@ function SettingsContent() {
 
   // Sites
   if (view === 'sites') {
-    const handleAddSite = () => {
+    // Sites are stored as JSON under the "sites" key of /api/app-settings (same store as the sign-in URL).
+    const saveSites = async (next: Site[]) => {
+      const res = await fetch('/api/app-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sites: JSON.stringify(next) }),
+      });
+      if (!res.ok) throw new Error();
+      setSites(next);
+    };
+    const handleAddSite = async () => {
       const name = newSiteName.trim();
       const domain = newSiteDomain.trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
       if (!name || !domain) return;
       const id = `site_${name.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`;
       const supportEmail = `support@${domain}`;
-      setSites(prev => [...prev, { id, name, domain, supportEmail }]);
-      setNewSiteName('');
-      setNewSiteDomain('');
-      setShowAddSite(false);
+      try {
+        await saveSites([...sites, { id, name, domain, supportEmail }]);
+        setNewSiteName('');
+        setNewSiteDomain('');
+        setShowAddSite(false);
+        setMessage(`Site "${name}" added`);
+        setTimeout(() => setMessage(''), 4000);
+      } catch {
+        setShowAddSite(false);
+        setMessage('Could not save the new site. Please try again.', 'error');
+      }
+    };
+    const handleDeleteSite = async (siteId: string) => {
+      setSiteDeleteConfirm(null);
+      try {
+        await saveSites(sites.filter(s => s.id !== siteId));
+      } catch {
+        setMessage('Could not remove the site. Please try again.', 'error');
+      }
     };
 
     return (
-      <SubPage title="Sites">
+      <SubPage onBack={() => navigate('main')} message={message} title="Sites">
         {/* Organization header */}
         <div className="bg-white border border-gray-200 rounded-xl p-5 mb-6 flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold text-lg flex-shrink-0">
@@ -3028,16 +3084,17 @@ function SettingsContent() {
                       if (!val) return;
                       setAppUrlSaving(true);
                       try {
-                        await fetch('/api/app-settings', {
+                        const res = await fetch('/api/app-settings', {
                           method: 'PUT',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ app_url: val }),
                         });
+                        if (!res.ok) throw new Error();
                         setAppUrl(val);
                         setAppUrlEditing(false);
                         setMessage('Sign-in URL updated — new invite emails will use this URL.');
                         setTimeout(() => setMessage(''), 4000);
-                      } catch { /* ignore */ }
+                      } catch { setMessage('Could not save the sign-in URL. Please try again.', 'error'); }
                       setAppUrlSaving(false);
                     }}
                     className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-md disabled:opacity-50 transition-colors">
@@ -3225,7 +3282,7 @@ function SettingsContent() {
                     className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-md transition-colors">
                     Cancel
                   </button>
-                  <button onClick={() => { setSites(prev => prev.filter(s => s.id !== siteDeleteConfirm)); setSiteDeleteConfirm(null); }}
+                  <button onClick={() => handleDeleteSite(siteDeleteConfirm)}
                     className="px-4 py-2 text-sm font-semibold bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors">
                     Remove
                   </button>
@@ -3256,7 +3313,7 @@ function SettingsContent() {
         setMessage(`${row.cf_key || row.key} restored.`);
         setTimeout(() => setMessage(''), 4000);
       } catch (e: any) {
-        alert(e?.message || 'Restore failed.');
+        setMessage(e?.message || 'Restore failed.', 'error');
       } finally {
         setRestoringId(null);
       }
@@ -3296,8 +3353,8 @@ function SettingsContent() {
         </div>
 
         {message && (
-          <div className="mb-5 flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200/70 px-4 py-2.5 text-[13px] font-medium text-emerald-700 shadow-sm">
-            <Check size={14} /> {message}
+          <div className={`mb-5 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-[13px] font-medium shadow-sm ${message.type === 'error' ? 'bg-red-50 border-red-200/70 text-red-700' : 'bg-emerald-50 border-emerald-200/70 text-emerald-700'}`}>
+            {message.type === 'error' ? <AlertCircle size={14} /> : <Check size={14} />} {message.text}
           </div>
         )}
 
@@ -3405,12 +3462,12 @@ function SettingsContent() {
       { label: 'Manage Workflows & SLA', key: 'manageWorkItems' },
       { label: 'View Billing',           key: 'viewBilling' },
       { label: 'View System Logs',       key: 'viewSystemLogs' },
-      { label: 'Create Issues',          key: 'createIssues' },
-      { label: 'Edit Any Issue',         key: 'editAnyIssue' },
-      { label: 'Edit Own Issues',        key: 'editOwnIssue' },
-      { label: 'Delete Issues',          key: 'deleteIssues' },
+      { label: 'Create Tickets',         key: 'createIssues' },
+      { label: 'Edit Any Ticket',        key: 'editAnyIssue' },
+      { label: 'Edit Own Tickets',        key: 'editOwnIssue' },
+      { label: 'Delete Tickets',         key: 'deleteIssues' },
       { label: 'Change Status',          key: 'transitionIssues' },
-      { label: 'Assign Issues',          key: 'assignIssues' },
+      { label: 'Assign Tickets',         key: 'assignIssues' },
       { label: 'Set Priority',           key: 'setPriority' },
       { label: 'Add Comments',           key: 'addComments' },
       { label: 'Manage Comments',        key: 'manageComments' },
@@ -3419,7 +3476,7 @@ function SettingsContent() {
     ];
 
     return (
-      <SubPage title="Permissions">
+      <SubPage onBack={() => navigate('main')} message={message} title="Permissions">
         <p className="text-sm text-gray-500 mb-4">Role-based access control — defines what each role can do across the platform.</p>
         <div className="bg-white border border-gray-200 rounded-lg overflow-x-auto">
           <table className="w-full text-sm">
@@ -3463,27 +3520,17 @@ function SettingsContent() {
 
 // ── API Tokens View ───────────────────────────────────────────────────────────
 function NotificationPrefsView({ navigate }: { navigate: (v: any) => void }) {
-  // Same page frame as the main settings view's SubPage. That one lives
-  // inside SettingsPage, out of reach here, so this view threw
-  // "SubPage is not defined" and Notification Settings never opened.
-  const SubPage = ({ title, children }: { title: string; children: React.ReactNode }) => (
-    <div className="max-w-[900px] mx-auto px-6 py-6">
-      <button onClick={() => navigate('main')} className="flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-700 mb-5">
-        <ArrowLeft size={14} /> Back to settings
-      </button>
-      <h1 className="text-xl font-semibold text-gray-900 mb-6">{title}</h1>
-      {children}
-    </div>
-  );
   const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [loadError, setLoadError] = useState(false);
 
   const getAuth = () => `Bearer ${localStorage.getItem('jira_token') || ''}`;
 
   useEffect(() => {
     fetch('/api/notification-preferences', { headers: { Authorization: getAuth() } })
-      .then(r => r.json()).then(setPrefs).catch(() => {});
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(setPrefs).catch(() => setLoadError(true));
   }, []);
 
   const toggle = (key: string) => setPrefs(p => p ? { ...p, [key]: !p[key] } : p);
@@ -3491,29 +3538,40 @@ function NotificationPrefsView({ navigate }: { navigate: (v: any) => void }) {
   const save = async () => {
     if (!prefs) return;
     setSaving(true);
-    await fetch('/api/notification-preferences', {
-      method: 'PATCH',
-      headers: { Authorization: getAuth(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(prefs),
-    });
-    setSaving(false); setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    setSaveError('');
+    try {
+      const res = await fetch('/api/notification-preferences', {
+        method: 'PATCH',
+        headers: { Authorization: getAuth(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(prefs),
+      });
+      if (!res.ok) throw new Error();
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch {
+      setSaveError('Could not save your preferences. Please try again.');
+    }
+    setSaving(false);
   };
 
   const rows = [
-    { key: 'onAssigned',       title: 'Issue assigned to me',     desc: 'When an issue is assigned to you' },
-    { key: 'onCommented',      title: 'Comment added',            desc: 'When someone comments on your issue' },
-    { key: 'onStatusChanged',  title: 'Status changed',           desc: 'When an issue you own changes status' },
-    { key: 'onMentioned',      title: 'Mentioned in comment',     desc: 'When you are @mentioned in a comment' },
-    { key: 'onWatchedUpdated', title: 'Watched issue updated',    desc: 'When an issue you watch is updated' },
-    { key: 'onCreated',        title: 'Issue created & assigned', desc: 'When a new issue is assigned to you' },
-    { key: 'onUpdated',        title: 'General updates',          desc: 'When summary, priority or type changes on your issue' },
+    { key: 'onAssigned',       title: 'Ticket assigned to me',     desc: 'When a ticket is assigned to you' },
+    { key: 'onCommented',      title: 'Comment added',             desc: 'When someone comments on your ticket' },
+    { key: 'onStatusChanged',  title: 'Status changed',            desc: 'When a ticket you own changes status' },
+    { key: 'onMentioned',      title: 'Mentioned in comment',      desc: 'When you are @mentioned in a comment' },
+    { key: 'onWatchedUpdated', title: 'Watched ticket updated',    desc: 'When a ticket you watch is updated' },
+    { key: 'onCreated',        title: 'Ticket created & assigned', desc: 'When a new ticket is assigned to you' },
+    { key: 'onUpdated',        title: 'General updates',           desc: 'When summary, priority or type changes on your ticket' },
   ];
 
   return (
-    <SubPage title="Notification Preferences">
+    <SubPage onBack={() => navigate('main')} title="Notification Preferences">
       <p className="text-sm text-gray-500 -mt-4 mb-6">Choose which in-app notifications you receive</p>
-      {!prefs ? (
+      {!prefs && loadError ? (
+        <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+          <AlertCircle size={14} /> Could not load your notification preferences. Please refresh the page.
+        </div>
+      ) : !prefs ? (
         <div className="flex justify-center py-10"><div className="w-6 h-6 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin" /></div>
       ) : (
         <>
@@ -3539,6 +3597,7 @@ function NotificationPrefsView({ navigate }: { navigate: (v: any) => void }) {
               {saving ? 'Saving...' : 'Save preferences'}
             </button>
             {saved && <span className="text-sm text-green-600 font-medium">✓ Saved</span>}
+            {saveError && <span className="text-sm text-red-600 font-medium">{saveError}</span>}
             <button onClick={() => navigate('main')} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-900">Cancel</button>
           </div>
         </>
@@ -3555,6 +3614,8 @@ function ClaudeConnections({ isAdmin }: { isAdmin: boolean }) {
   const [loading, setLoading] = useState(true);
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [error, setError] = useState('');
 
   const load = async (everyone = all) => {
     setLoading(true);
@@ -3567,12 +3628,16 @@ function ClaudeConnections({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => { load(all); }, [all]);
 
   const disconnect = async (id: string) => {
-    if (!confirm('Disconnect Claude? It will lose access right away and has to be connected again to be used.')) return;
+    setConfirmId(null);
     setBusy(id);
+    setError('');
     try {
       const res = await fetch(`/api/mcp-connections/${id}`, { method: 'DELETE' });
-      if (res.ok) setRows((r) => r.filter((x) => x.id !== id));
-    } catch {}
+      if (!res.ok) throw new Error();
+      setRows((r) => r.filter((x) => x.id !== id));
+    } catch {
+      setError('Could not disconnect Claude. Please try again.');
+    }
     setBusy(null);
   };
   const fmt = (d: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
@@ -3588,6 +3653,7 @@ function ClaudeConnections({ isAdmin }: { isAdmin: boolean }) {
         )}
       </div>
       <p className="text-sm text-gray-500 mb-4">Claude Desktop can read (never change) what you can see here once you connect the &quot;Neutara Ticketing&quot; connector in Claude. Disconnect to stop it.</p>
+      {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
       <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
         {loading ? (
           <div className="py-10 text-center text-sm text-gray-400">Loading…</div>
@@ -3599,9 +3665,17 @@ function ClaudeConnections({ isAdmin }: { isAdmin: boolean }) {
               <div className="text-sm font-medium text-gray-800 truncate">{c.clientName || 'Claude'}{all && c.userName ? ` — ${c.userName}` : ''}</div>
               <div className="text-xs text-gray-500">Connected {fmt(c.createdAt)} · Last used {fmt(c.lastUsedAt)}</div>
             </div>
-            <button onClick={() => disconnect(c.id)} disabled={busy === c.id} className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium disabled:opacity-50">
-              <Trash2 size={13} /> Disconnect
-            </button>
+            {confirmId === c.id ? (
+              <span className="flex items-center gap-2 text-xs text-red-700">
+                Disconnect? Claude loses access right away.
+                <button onClick={() => disconnect(c.id)} className="font-semibold hover:underline">Yes</button>
+                <button onClick={() => setConfirmId(null)} className="text-gray-500 hover:underline">No</button>
+              </span>
+            ) : (
+              <button onClick={() => setConfirmId(c.id)} disabled={busy === c.id} className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium disabled:opacity-50">
+                <Trash2 size={13} /> Disconnect
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -3618,6 +3692,9 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [revokeConfirm, setRevokeConfirm] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [createError, setCreateError] = useState('');
 
   const getAuth = () => `Bearer ${localStorage.getItem('jira_token') || ''}`;
 
@@ -3635,29 +3712,38 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
   const handleCreate = async () => {
     if (!newTokenName.trim()) return;
     setCreating(true);
+    setCreateError('');
     try {
       const res = await fetch('/api/api-tokens', {
         method: 'POST',
         headers: { Authorization: getAuth(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: newTokenName.trim() }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setCreatedToken(data.token);
-        setNewTokenName('');
-        loadTokens();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || 'Could not create the token. Please try again.');
       }
-    } catch {}
+      const data = await res.json();
+      setCreatedToken(data.token);
+      setNewTokenName('');
+      loadTokens();
+    } catch (err: any) {
+      setCreateError(err?.message || 'Could not create the token. Please try again.');
+    }
     setCreating(false);
   };
 
   const handleRevoke = async (id: string) => {
-    if (!confirm('Revoke this token? Any applications using it will lose access.')) return;
+    setRevokeConfirm(null);
     setRevoking(id);
+    setError('');
     try {
-      await fetch(`/api/api-tokens/${id}`, { method: 'DELETE', headers: { Authorization: getAuth() } });
+      const res = await fetch(`/api/api-tokens/${id}`, { method: 'DELETE', headers: { Authorization: getAuth() } });
+      if (!res.ok) throw new Error();
       setTokens(t => t.filter(x => x.id !== id));
-    } catch {}
+    } catch {
+      setError('Could not revoke the token. It is still active — please try again.');
+    }
     setRevoking(null);
   };
 
@@ -3681,13 +3767,18 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
       <div className="flex items-center justify-between mb-2">
         <h1 className="text-xl font-semibold text-gray-900">API tokens</h1>
         <button
-          onClick={() => { setShowModal(true); setCreatedToken(null); setNewTokenName(''); }}
+          onClick={() => { setShowModal(true); setCreatedToken(null); setNewTokenName(''); setCreateError(''); }}
           className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
         >
           <Plus size={14} /> Create API token
         </button>
       </div>
       <p className="text-sm text-gray-500 mb-6">API tokens let you authenticate to the Neutara API from scripts and external tools. Treat them like passwords — store them securely.</p>
+      {error && (
+        <div className="mb-4 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+          <AlertCircle size={14} /> {error}
+        </div>
+      )}
 
       <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
         {loading ? (
@@ -3715,14 +3806,23 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
                 <span className="text-sm text-gray-500">{fmtDate(tok.createdAt)}</span>
                 <span className="text-sm text-gray-500">{fmtDate(tok.lastUsedAt)}</span>
                 <code className="text-xs font-mono bg-gray-100 text-gray-600 px-2 py-0.5 rounded">{tok.prefix}…</code>
-                <button
-                  onClick={() => handleRevoke(tok.id)}
-                  disabled={revoking === tok.id}
-                  className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium disabled:opacity-50"
-                >
-                  {revoking === tok.id ? <div className="w-3 h-3 border border-red-400 border-t-red-600 rounded-full animate-spin" /> : <Trash2 size={13} />}
-                  Revoke
-                </button>
+                {revokeConfirm === tok.id ? (
+                  <span className="flex items-center gap-1.5 text-xs text-red-700">
+                    Revoke?
+                    <button onClick={() => handleRevoke(tok.id)} className="font-semibold hover:underline">Yes</button>
+                    <button onClick={() => setRevokeConfirm(null)} className="text-gray-500 hover:underline">No</button>
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => setRevokeConfirm(tok.id)}
+                    disabled={revoking === tok.id}
+                    title="Revoke this token. Any applications using it will lose access."
+                    className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium disabled:opacity-50"
+                  >
+                    {revoking === tok.id ? <div className="w-3 h-3 border border-red-400 border-t-red-600 rounded-full animate-spin" /> : <Trash2 size={13} />}
+                    Revoke
+                  </button>
+                )}
               </div>
             ))}
           </>
@@ -3772,6 +3872,7 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-5 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   autoFocus
                 />
+                {createError && <p className="-mt-3 mb-4 text-sm text-red-600">{createError}</p>}
                 <div className="flex gap-2">
                   <button onClick={() => setShowModal(false)} className="flex-1 px-4 py-2 border border-gray-300 text-sm font-medium rounded-lg text-gray-700 hover:bg-gray-50 transition-colors">
                     Cancel
@@ -3797,9 +3898,9 @@ function ApiTokensView({ navigate, user }: { navigate: (v: any) => void; user: a
 
 type ConnectorType = 'webhook' | 'slack' | 'teams';
 const CONNECTOR_EVENTS = [
-  { id: 'issue.created',           label: 'Issue created' },
-  { id: 'issue.updated',           label: 'Issue updated' },
-  { id: 'issue.deleted',           label: 'Issue deleted' },
+  { id: 'issue.created',           label: 'Ticket created' },
+  { id: 'issue.updated',           label: 'Ticket updated' },
+  { id: 'issue.deleted',           label: 'Ticket deleted' },
   { id: 'issue.status_changed',    label: 'Status changed' },
   { id: 'issue.assigned',          label: 'Assignee changed' },
   { id: 'issue.commented',         label: 'Comment added' },
@@ -3813,7 +3914,7 @@ const CONNECTOR_TYPES: { type: ConnectorType; label: string; desc: string; icon:
 
 interface ConnectorRow { id: string; name: string; type: ConnectorType; config: Record<string,any>; events: string[]; space_ids: string[]; enabled: boolean; created_at: string; }
 
-function ConnectorsView({ navigate }: { navigate: (v: string) => void }) {
+function ConnectorsView({ navigate }: { navigate: (v: any) => void }) {
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);

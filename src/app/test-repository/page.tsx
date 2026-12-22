@@ -117,6 +117,7 @@ function StepAttachments({
   // deleting a whole test or folder (see this file's own comment on
   // useCanDeleteTestRepo).
   const canDelete = useCanDeleteTestRepo();
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   // Lets someone who just copied a screenshot (e.g. Win+Shift+S / a browser
   // screenshot tool) click this box and Ctrl+V it straight in, instead of
   // having to save it to disk first just to use "+ Add file".
@@ -148,7 +149,7 @@ function StepAttachments({
               <div key={a.id} className="relative w-[76px] rounded-md border border-gray-200 bg-gray-50 p-1.5">
                 {canDelete && (
                   <button
-                    onClick={() => onDelete(a.id)}
+                    onClick={() => setConfirmId(a.id)}
                     className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-400 hover:border-red-300 hover:text-red-500"
                     title="Remove attachment"
                   >
@@ -164,9 +165,17 @@ function StepAttachments({
                     </span>
                   )}
                 </a>
-                <a href={a.url} target="_blank" rel="noreferrer" title={a.filename} className="mt-1 block truncate text-[10px] leading-tight text-blue-600 hover:underline">
-                  {a.filename}
-                </a>
+                {confirmId === a.id ? (
+                  <span className="mt-1 flex items-center gap-1 text-[10px] leading-tight text-red-700">
+                    Remove?
+                    <button onClick={() => { setConfirmId(null); onDelete(a.id); }} className="font-semibold hover:underline">Yes</button>
+                    <button onClick={() => setConfirmId(null)} className="text-gray-500 hover:underline">No</button>
+                  </span>
+                ) : (
+                  <a href={a.url} target="_blank" rel="noreferrer" title={a.filename} className="mt-1 block truncate text-[10px] leading-tight text-blue-600 hover:underline">
+                    {a.filename}
+                  </a>
+                )}
               </div>
             );
           })}
@@ -215,6 +224,19 @@ function TestEditor({ spaceKey, folderPath, test, onClose, onSaved }: {
   const [steps, setSteps] = useState<TestStep[]>(test?.steps?.length ? test.steps : [emptyStep(1)]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const snapshot = JSON.stringify([summary, description, testType, status, steps]);
+  const [initialSnapshot] = useState(snapshot);
+  const dirty = snapshot !== initialSnapshot;
+  const requestClose = () => { if (dirty) setConfirmDiscard(true); else onClose(); };
+
+  // Warn before closing/reloading the tab with unsaved edits.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   // Attachments can only be uploaded against a step of a test that already
   // exists (the upload endpoint needs a real testCaseId) -- so this stays
@@ -234,14 +256,19 @@ function TestEditor({ spaceKey, folderPath, test, onClose, onSaved }: {
       }
       refreshAttachments();
     } catch (e: any) {
-      alert(e?.message || 'Upload failed');
+      setError(`Upload failed: ${e?.message || 'request failed'}`);
     } finally {
       setUploadingStep(null);
     }
   };
   const deleteAttachment = async (attachmentId: string) => {
-    await api.deleteTestCaseAttachment(attachmentId);
-    refreshAttachments();
+    setError(null);
+    try {
+      await api.deleteTestCaseAttachment(attachmentId);
+      refreshAttachments();
+    } catch (e: any) {
+      setError(`Could not remove the attachment: ${e?.message || 'request failed'}`);
+    }
   };
 
   const updateStep = (i: number, patch: Partial<TestStep>) => {
@@ -273,7 +300,7 @@ function TestEditor({ spaceKey, folderPath, test, onClose, onSaved }: {
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-gray-200 px-5 py-3">
           <h2 className="text-[15px] font-semibold text-gray-800">{test ? 'Edit Test' : 'New Test'}</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={18} /></button>
+          <button onClick={requestClose} className="text-gray-400 hover:text-gray-600"><X size={18} /></button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700">{error}</div>}
@@ -381,7 +408,14 @@ function TestEditor({ spaceKey, folderPath, test, onClose, onSaved }: {
           </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-gray-200 px-5 py-3">
-          <button onClick={onClose} className="rounded-lg px-3.5 py-1.5 text-[13px] font-medium text-gray-600 hover:bg-gray-100">Cancel</button>
+          {confirmDiscard ? (
+            <span className="mr-auto flex items-center gap-2 text-[12.5px] text-red-700">
+              Discard unsaved changes?
+              <button onClick={onClose} className="rounded bg-red-600 px-2 py-0.5 font-medium text-white hover:bg-red-700">Yes</button>
+              <button onClick={() => setConfirmDiscard(false)} className="rounded px-1.5 py-0.5 hover:bg-red-50">No</button>
+            </span>
+          ) : null}
+          <button onClick={requestClose} className="rounded-lg px-3.5 py-1.5 text-[13px] font-medium text-gray-600 hover:bg-gray-100">Cancel</button>
           <button
             onClick={save}
             disabled={saving}
@@ -413,11 +447,22 @@ function TestDetail({ testId, onClose, onEdit, onDeleted }: { testId: string; on
   }, [testId]);
 
   const [uploadingStep, setUploadingStep] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const del = async () => {
-    if (!confirm('Delete this test case? This cannot be undone.')) return;
-    await api.deleteTestCase(testId);
-    onDeleted();
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteTestCase(testId);
+      onDeleted();
+    } catch (e: any) {
+      setError(`Could not delete this test case: ${e?.message || 'request failed'}`);
+      setConfirmDelete(false);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const refresh = () => { api.getTestCase(testId).then(setTest).catch(() => {}); };
@@ -431,15 +476,20 @@ function TestDetail({ testId, onClose, onEdit, onDeleted }: { testId: string; on
       }
       refresh();
     } catch (e: any) {
-      alert(e?.message || 'Upload failed');
+      setError(`Upload failed: ${e?.message || 'request failed'}`);
     } finally {
       setUploadingStep(null);
     }
   };
 
   const deleteAttachment = async (attachmentId: string) => {
-    await api.deleteTestCaseAttachment(attachmentId);
-    refresh();
+    setError(null);
+    try {
+      await api.deleteTestCaseAttachment(attachmentId);
+      refresh();
+    } catch (e: any) {
+      setError(`Could not remove the attachment: ${e?.message || 'request failed'}`);
+    }
   };
 
   return (
@@ -447,7 +497,7 @@ function TestDetail({ testId, onClose, onEdit, onDeleted }: { testId: string; on
       <div className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-gray-200 px-5 py-3.5">
           <div className="min-w-0">
-            <h2 className="truncate text-[16px] font-semibold text-gray-800">{test?.summary || 'Test Details'}</h2>
+            <h2 className="truncate text-[16px] font-semibold text-gray-800" title={test?.summary || undefined}>{test?.summary || 'Test Details'}</h2>
             {test && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700">{test.testType}</span>
@@ -459,15 +509,22 @@ function TestDetail({ testId, onClose, onEdit, onDeleted }: { testId: string; on
             {test && (
               <>
                 <button onClick={() => onEdit(test)} className="flex h-7 w-7 items-center justify-center rounded text-gray-500 hover:bg-gray-100"><Pencil size={14} /></button>
-                {canDelete && (
-                  <button onClick={del} className="flex h-7 w-7 items-center justify-center rounded text-gray-500 hover:bg-red-50 hover:text-red-500"><Trash2 size={14} /></button>
-                )}
+                {canDelete && (confirmDelete ? (
+                  <span className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[12px] text-red-700">
+                    Delete this test case?
+                    <button onClick={del} disabled={deleting} className="rounded bg-red-600 px-2 py-0.5 font-medium text-white hover:bg-red-700 disabled:opacity-50">{deleting ? 'Deleting…' : 'Delete'}</button>
+                    <button onClick={() => setConfirmDelete(false)} className="rounded px-1.5 py-0.5 hover:bg-red-100">Cancel</button>
+                  </span>
+                ) : (
+                  <button onClick={() => setConfirmDelete(true)} title="Delete test case" className="flex h-7 w-7 items-center justify-center rounded text-gray-500 hover:bg-red-50 hover:text-red-500"><Trash2 size={14} /></button>
+                ))}
               </>
             )}
             <button onClick={onClose} className="ml-1 text-gray-400 hover:text-gray-600"><X size={18} /></button>
           </div>
         </div>
         <div className="flex-1 overflow-auto px-5 py-4">
+          {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700">{error}</div>}
           {loading ? (
             <div className="py-10 text-center text-[13px] text-gray-400">Loading…</div>
           ) : !test ? (
@@ -557,6 +614,7 @@ export default function TestRepositoryPage() {
   const [loadingTests, setLoadingTests] = useState(true);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTest, setEditingTest] = useState<TestCase | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -593,20 +651,26 @@ export default function TestRepositoryPage() {
   const createFolder = async () => {
     const name = newFolderName.trim();
     if (!name) return;
-    await api.createTestRepoFolder({ spaceKey, name, parentPath: selectedPath });
-    setNewFolderName('');
-    setNewFolderOpen(false);
-    reloadFolders();
+    setFolderError(null);
+    try {
+      await api.createTestRepoFolder({ spaceKey, name, parentPath: selectedPath });
+      setNewFolderName('');
+      setNewFolderOpen(false);
+      reloadFolders();
+    } catch (e: any) {
+      setFolderError(`Could not create the folder: ${e?.message || 'request failed'}`);
+    }
   };
 
   const deleteFolder = async (node: TreeNode) => {
     if (!confirm(`Delete folder "${node.name}"? It must be empty.`)) return;
+    setFolderError(null);
     try {
       await api.deleteTestRepoFolder(node.id);
       if (selectedPath === node.path) setSelectedPath(node.parentPath || '/');
       reloadFolders();
     } catch (e: any) {
-      alert(e?.message || 'Failed to delete folder');
+      setFolderError(`Could not delete the folder: ${e?.message || 'request failed'}`);
     }
   };
 
@@ -651,6 +715,12 @@ export default function TestRepositoryPage() {
               />
               <button onClick={createFolder} className="text-[11.5px] font-medium text-blue-600">Add</button>
             </div>
+          )}
+          {folderError && (
+            <p className="mx-2 mb-2 flex items-start gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-[11.5px] text-red-700">
+              <span className="flex-1">{folderError}</span>
+              <button onClick={() => setFolderError(null)} className="text-red-400 hover:text-red-600"><X size={12} /></button>
+            </p>
           )}
           <div className="flex-1 overflow-y-auto px-2 pb-3">
             <FolderRow node={tree} depth={0} index={1} selectedPath={selectedPath} onSelect={setSelectedPath} onDelete={deleteFolder} />

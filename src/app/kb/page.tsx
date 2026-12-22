@@ -1138,6 +1138,14 @@ function ArticleView({ id, onBack, onEdit }: { id: string; onBack: (kind: KbKind
 
 // ── Editor ───────────────────────────────────────────────────────────────────
 
+// What counts as "changed" in the editor. The body is compared as text + image
+// count so the rich-text editor re-formatting the same HTML isn't a change.
+function editorSnapshot(title: string, product: unknown, bodyHtml: string) {
+  const text = bodyHtml.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+  const images = (bodyHtml.match(/<img\b/gi) || []).length;
+  return JSON.stringify([title.trim(), product ?? null, text, images]);
+}
+
 function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
   id: string | null;
   newKind?: KbKind; // what to create when id is null
@@ -1159,6 +1167,17 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [savedSnap, setSavedSnap] = useState<string | null>(() => (id ? null : editorSnapshot('', null, '')));
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const dirty = loaded && savedSnap !== null && editorSnapshot(title, product, bodyHtml) !== savedSnap;
+
+  // Warn before closing/reloading the tab with unsaved edits.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   useEffect(() => {
     if (!id) return;
@@ -1166,6 +1185,7 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
       .then((a) => {
         if (!a.canManage) { onDone(a.id); return; }
         setTitle(a.title); setProduct(a.product || null); setBodyHtml(a.bodyHtml || ''); setFiles(a.files || []); setStatus(a.status); setKind(kindOf(a.kind)); setLoaded(true);
+        setSavedSnap(editorSnapshot(a.title, a.product || null, a.bodyHtml || ''));
       })
       .catch((e) => { setError(e?.message || 'Failed to load article'); setLoaded(true); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1193,6 +1213,7 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
           ? await api.updateKbArticle(articleId, { title, bodyHtml, ...(kind === 'kb' && product ? { product } : {}) })
           : await api.createKbArticle({ title, bodyHtml, kind, product: kind === 'kb' ? product : null });
         setArticleId(saved.id);
+        setSavedSnap(editorSnapshot(title, product, bodyHtml));
         return saved.id;
       } catch (e: any) {
         setError(e?.message || 'Failed to save');
@@ -1214,7 +1235,15 @@ function ArticleEditor({ id, newKind = 'kb', onDone, onCancel }: {
   return (
     <>
       <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white px-8 py-3">
-        <button onClick={onCancel} className="flex items-center gap-1.5 text-[13px] text-gray-600 hover:text-gray-900"><ArrowLeft size={15} /> {id ? `Back to ${KINDS[kind].one}` : `All ${KINDS[kind].many}`}</button>
+        {confirmDiscard ? (
+          <span className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[12px] text-red-700">
+            Discard unsaved changes?
+            <button onClick={onCancel} className="rounded bg-red-600 px-2 py-0.5 font-medium text-white hover:bg-red-700">Yes</button>
+            <button onClick={() => setConfirmDiscard(false)} className="rounded px-1.5 py-0.5 hover:bg-red-100">No</button>
+          </span>
+        ) : (
+          <button onClick={() => (dirty ? setConfirmDiscard(true) : onCancel())} className="flex items-center gap-1.5 text-[13px] text-gray-600 hover:text-gray-900"><ArrowLeft size={15} /> {id ? `Back to ${KINDS[kind].one}` : `All ${KINDS[kind].many}`}</button>
+        )}
         <div className="flex items-center gap-2">
           {notice && <span className="text-[12px] text-green-600">{notice}</span>}
           {status === 'draft' ? (

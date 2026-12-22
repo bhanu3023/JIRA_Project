@@ -59,6 +59,28 @@ const STEPS = [
   },
 ];
 
+// Error codes the Microsoft sign-in callback (or Microsoft itself) can send back.
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: 'Sign-in was cancelled or access was denied. Please try again.',
+  consent_required: 'Your Microsoft account needs permission to use this app. Please contact your administrator.',
+  interaction_required: 'Microsoft needs you to sign in again. Please try again.',
+  login_required: 'Microsoft needs you to sign in again. Please try again.',
+  invalid_request: 'The sign-in request was not valid. Please try again.',
+  temporarily_unavailable: 'Microsoft sign-in is temporarily unavailable. Please try again in a few minutes.',
+  token_exchange_failed: 'Microsoft sign-in failed. Please try again.',
+  missing_token: 'Sign-in could not be completed. Please try again.',
+  account_not_found: 'No account found for this email. Please contact your administrator.',
+  server_error: 'Something went wrong on our side while signing you in. Please try again.',
+  unknown_error: 'Sign-in failed for an unknown reason. Please try again.',
+};
+function oauthErrorMessage(raw: string): string {
+  const code = raw.trim();
+  if (OAUTH_ERROR_MESSAGES[code]) return OAUTH_ERROR_MESSAGES[code];
+  // Sentences written by our server (e.g. "No account found for <email>. ...") are shown as-is.
+  if (code.includes(' ')) return code;
+  return `Sign-in failed (${code}). Please try again or contact your administrator.`;
+}
+
 function LoginContent() {
   const [loading, setLoading] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -67,7 +89,11 @@ function LoginContent() {
 
   useEffect(() => {
     const err = searchParams.get('oauth_error');
-    if (err) setOauthError(decodeURIComponent(err));
+    if (err) {
+      let text = err;
+      try { text = decodeURIComponent(err); } catch { /* already decoded */ }
+      setOauthError(text);
+    }
   }, [searchParams]);
 
   // Auto-cycle through steps
@@ -234,11 +260,7 @@ function LoginContent() {
               <div className="mb-5 px-4 py-3 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3">
                 <span className="text-red-500 text-lg flex-shrink-0">⚠️</span>
                 <p className="text-red-700 text-[13px]">
-                  {oauthError.includes('account_not_found') || oauthError.includes('No account')
-                    ? 'No account found for this email. Please contact your administrator.'
-                    : oauthError.includes('token_exchange')
-                    ? 'Microsoft sign-in failed. Please try again.'
-                    : `Sign-in error: ${oauthError}`}
+                  {oauthErrorMessage(oauthError)}
                 </p>
               </div>
             )}

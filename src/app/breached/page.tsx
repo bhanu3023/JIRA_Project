@@ -140,11 +140,14 @@ export default function BreachedPage() {
     )).then(r => { setAllQueues(r.flat()); setSelectedQueues([]); });
   }, [selectedBoards.join(',')]);
 
+  const [loadError, setLoadError] = useState('');
+
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const headers = { Authorization: `Bearer ${getToken()}` };
-      const spacesData: any = await fetch('/api/spaces', { headers }).then(r => r.ok ? r.json() : {});
+      const spacesData: any = await fetch('/api/spaces', { headers }).then(r => { if (!r.ok) throw new Error(`spaces ${r.status}`); return r.json(); });
       const allSpaces: any[] = spacesData?.spaces || spacesData || [];
       const deskSpaces = allSpaces.filter((s: any) => s.type === 'service_desk' || s.type === 'dept_queue');
       setSpaces(deskSpaces.map((s: any) => ({ key: s.key, name: s.name })));
@@ -153,8 +156,8 @@ export default function BreachedPage() {
       const now = new Date();
       const results = await Promise.allSettled(deskSpaces.map(async (space: any) => {
         const [issuesData, policies, queueData] = await Promise.all([
-          fetch(`/api/issues?spaceKey=${space.key}&limit=500`, { headers }).then(r => r.ok ? r.json() : { issues: [] }),
-          fetch(`/api/sla/${space.key}`, { headers }).then(r => r.ok ? r.json() : []),
+          fetch(`/api/issues?spaceKey=${space.key}&limit=500`, { headers }).then(r => { if (!r.ok) throw new Error(`tickets ${r.status}`); return r.json(); }),
+          fetch(`/api/sla/${space.key}`, { headers }).then(r => { if (!r.ok) throw new Error(`SLA ${r.status}`); return r.json(); }),
           fetch(`/api/custom-queues/${space.key}`, { headers }).then(r => r.ok ? r.json() : []),
         ]);
         const slaPolicies: any[] = Array.isArray(policies) ? policies : (policies?.policies || []);
@@ -194,13 +197,16 @@ export default function BreachedPage() {
         return breached;
       }));
 
+      // A board that failed to load must not look like "no breaches".
+      const failedBoards = deskSpaces.filter((_: any, idx: number) => results[idx].status === 'rejected').map((s: any) => s.name || s.key);
+      if (failedBoards.length) setLoadError(`Could not load breached tickets for ${failedBoards.join(', ')} — the list below may be incomplete.`);
       const all = results.filter(r => r.status === 'fulfilled').flatMap(r => (r as any).value);
       const seen = new Set<string>();
       const deduped = all.filter(i => { if (seen.has(i.key)) return false; seen.add(i.key); return true; });
       deduped.sort((a, b) => b.breachedMs - a.breachedMs);
       setAllIssues(deduped);
       setLastRefresh(new Date());
-    } catch (e) { console.error('[Breached]', e); }
+    } catch (e) { console.error('[Breached]', e); setLoadError('Could not load breached tickets.'); }
     finally { setLoading(false); }
   }, []);
 
@@ -256,7 +262,7 @@ export default function BreachedPage() {
       <div className="max-w-6xl mx-auto px-8 py-6 space-y-6">
 
         {/* Stat cards */}
-        {!loading && (
+        {!loading && !(loadError && allIssues.length === 0) && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <StatCard
               icon={<AlertCircle size={18} className="text-red-600" />}
@@ -317,12 +323,19 @@ export default function BreachedPage() {
         </div>
 
         {/* Content */}
+        {!loading && loadError && (
+          <div className="flex items-center gap-3 bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm">
+            <AlertCircle size={16} className="flex-shrink-0" />
+            <span className="flex-1">{loadError}</span>
+            <button onClick={load} className="font-semibold hover:underline">Retry</button>
+          </div>
+        )}
         {loading ? (
           <div className="flex flex-col items-center justify-center py-24 gap-3">
             <DotLoader />
             <p className="text-sm text-gray-400">Checking SLA status across all queues…</p>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && loadError ? null : filtered.length === 0 ? (
           <div className="bg-white border border-gray-200 rounded-2xl shadow-sm">
             <div className="flex flex-col items-center justify-center py-20 text-center px-8">
               <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center mb-4 shadow">
@@ -394,7 +407,7 @@ export default function BreachedPage() {
                             <td className="px-4 py-3 max-w-[220px]">
                               <div className="flex items-center gap-2">
                                 <IssueTypeIcon type={issue.issueType} size={14} />
-                                <Link href={`/issues/${(issue as any).cfKey ?? issue.key}`} className="text-gray-800 hover:text-blue-600 hover:underline line-clamp-1 text-[13px] font-medium">
+                                <Link href={`/issues/${(issue as any).cfKey ?? issue.key}`} className="text-gray-800 hover:text-blue-600 hover:underline line-clamp-1 text-[13px] font-medium" title={issue.summary}>
                                   {issue.summary}
                                 </Link>
                               </div>
@@ -426,7 +439,7 @@ export default function BreachedPage() {
                             </td>
                             <td className="px-4 py-3">
                               {issue.assignee
-                                ? <span className="text-xs text-gray-700 truncate block max-w-[100px]">{issue.assignee.displayName}</span>
+                                ? <span className="text-xs text-gray-700 truncate block max-w-[100px]" title={issue.assignee.displayName}>{issue.assignee.displayName}</span>
                                 : <span className="text-[11px] font-medium text-amber-600 bg-amber-50 rounded-full px-2 py-0.5">Unassigned</span>}
                             </td>
                             <td className="px-4 py-3">

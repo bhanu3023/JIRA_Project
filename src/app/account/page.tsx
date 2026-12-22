@@ -5,8 +5,8 @@ import { useStore } from '@/store/index';
 import { api } from '@/lib/api';
 import { getInitials } from '@/lib/utils';
 import {
-  User, Mail, Lock, Camera, Check, AlertCircle, ArrowLeft,
-  Eye, EyeOff, Shield, Upload, Trash2,
+  User, Mail, Camera, Check, AlertCircle, ArrowLeft,
+  Shield, Upload, Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -48,16 +48,6 @@ export default function AccountPage() {
     if (showAvatarMenu) document.addEventListener('mousedown', onOutside);
     return () => document.removeEventListener('mousedown', onOutside);
   }, [showAvatarMenu]);
-
-  // ── Security fields ─────────────────────────────────────────────────────────
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [pwSaving, setPwSaving] = useState(false);
-  const [pwMsg, setPwMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -123,32 +113,6 @@ export default function AccountPage() {
     } finally {
       setSaving(false);
       setTimeout(() => setProfileMsg(null), 4000);
-    }
-  }
-
-  // ── Save password ───────────────────────────────────────────────────────────
-  async function handleSavePassword() {
-    if (!newPassword || newPassword !== confirmPassword) {
-      setPwMsg({ type: 'error', text: 'Passwords do not match.' });
-      return;
-    }
-    if (newPassword.length < 8) {
-      setPwMsg({ type: 'error', text: 'Password must be at least 8 characters.' });
-      return;
-    }
-    setPwSaving(true);
-    setPwMsg(null);
-    try {
-      await api.updateUser(user!.id, { password: newPassword });
-      setPwMsg({ type: 'success', text: 'Password changed successfully!' });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-    } catch {
-      setPwMsg({ type: 'error', text: 'Failed to change password. Please try again.' });
-    } finally {
-      setPwSaving(false);
-      setTimeout(() => setPwMsg(null), 4000);
     }
   }
 
@@ -345,106 +309,14 @@ export default function AccountPage() {
         )}
 
         {/* ── Security Tab ── */}
+        {/* Sign-in is Microsoft-only (see /auth/login), so there is no password to change here. */}
         {tab === 'security' && (
           <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
-            <h2 className="text-[15px] font-bold text-gray-900 mb-1">Change Password</h2>
-            <p className="text-[12.5px] text-gray-500 mb-5">Choose a strong password with at least 8 characters.</p>
-
-            <div className="space-y-4">
-              {/* Current password */}
-              <div>
-                <label className="block text-[12px] font-semibold text-gray-600 mb-1.5">Current Password</label>
-                <div className="relative">
-                  <Lock size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showCurrent ? 'text' : 'password'}
-                    value={currentPassword}
-                    onChange={e => setCurrentPassword(e.target.value)}
-                    className="input-field pl-8 pr-10"
-                    placeholder="Enter current password"
-                  />
-                  <button onClick={() => setShowCurrent(p => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                    {showCurrent ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* New password */}
-              <div>
-                <label className="block text-[12px] font-semibold text-gray-600 mb-1.5">New Password</label>
-                <div className="relative">
-                  <Lock size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showNew ? 'text' : 'password'}
-                    value={newPassword}
-                    onChange={e => setNewPassword(e.target.value)}
-                    className="input-field pl-8 pr-10"
-                    placeholder="Min. 8 characters"
-                  />
-                  <button onClick={() => setShowNew(p => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                    {showNew ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-                {/* Strength bar */}
-                {newPassword && (
-                  <div className="mt-1.5 flex gap-1 items-center">
-                    {[1, 2, 3, 4].map(i => (
-                      <div key={i} className={`h-1 flex-1 rounded-full transition-colors ${
-                        newPassword.length >= i * 3
-                          ? newPassword.length >= 12 ? 'bg-green-500'
-                          : newPassword.length >= 8 ? 'bg-yellow-400' : 'bg-red-400'
-                          : 'bg-gray-200'
-                      }`} />
-                    ))}
-                    <span className="text-[10px] text-gray-400 ml-1 whitespace-nowrap">
-                      {newPassword.length >= 12 ? 'Strong' : newPassword.length >= 8 ? 'Medium' : 'Weak'}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Confirm password */}
-              <div>
-                <label className="block text-[12px] font-semibold text-gray-600 mb-1.5">Confirm New Password</label>
-                <div className="relative">
-                  <Lock size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showConfirm ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={e => setConfirmPassword(e.target.value)}
-                    className="input-field pl-8 pr-10"
-                    placeholder="Re-enter new password"
-                  />
-                  <button onClick={() => setShowConfirm(p => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                    {showConfirm ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-                {confirmPassword && newPassword !== confirmPassword && (
-                  <p className="text-[11px] text-red-500 mt-1 flex items-center gap-1"><AlertCircle size={11} /> Passwords do not match</p>
-                )}
-                {confirmPassword && newPassword === confirmPassword && newPassword.length > 0 && (
-                  <p className="text-[11px] text-green-600 mt-1 flex items-center gap-1"><Check size={11} /> Passwords match</p>
-                )}
-              </div>
-            </div>
-
-            {/* Save */}
-            <div className="flex items-center gap-3 mt-6 pt-5 border-t border-gray-100">
-              {pwMsg && (
-                <div className={`flex items-center gap-1.5 text-[12.5px] font-medium ${pwMsg.type === 'success' ? 'text-green-600' : 'text-red-600'}`}>
-                  {pwMsg.type === 'success' ? <Check size={14} /> : <AlertCircle size={14} />}
-                  {pwMsg.text}
-                </div>
-              )}
-              <button
-                onClick={handleSavePassword}
-                disabled={pwSaving || !newPassword || newPassword !== confirmPassword}
-                className="ml-auto btn-primary flex items-center gap-2 disabled:opacity-50"
-              >
-                {pwSaving ? <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Lock size={14} />}
-                {pwSaving ? 'Updating…' : 'Update Password'}
-              </button>
-            </div>
+            <h2 className="text-[15px] font-bold text-gray-900 mb-1">Password</h2>
+            <p className="text-[13px] text-gray-600">
+              You sign in with Microsoft. Manage your password at{' '}
+              <a href="https://account.microsoft.com" target="_blank" rel="noopener noreferrer" className="font-medium text-blue-600 hover:underline">account.microsoft.com</a>.
+            </p>
           </div>
         )}
       </div>

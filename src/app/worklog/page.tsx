@@ -357,8 +357,8 @@ function CreateActivityWorklogModal({ onClose, onSaved, userId, userRole, spaces
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col">
         <div className="px-5 py-4 border-b border-gray-200 flex items-center justify-between flex-shrink-0">
           <h2 className="text-[15px] font-bold text-gray-800">Log work</h2>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={18} /></button>
@@ -513,6 +513,9 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
 }) {
   const [entries, setEntries] = useState<ActivityWorklogRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
 
   // Default to the last 30 days, same reasoning as the Worklog tab's own
@@ -536,13 +539,14 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
 
   const load = () => {
     setLoading(true);
+    setLoadError('');
     api.getActivityWorklogs({
       from: dateFrom ? `${dateFrom}T00:00:00` : undefined,
       to: dateTo ? `${dateTo}T23:59:59` : undefined,
       userId: userFilter || undefined,
       spaceKey: spaceKeyFilter || undefined,
       dept: deptFilter || undefined,
-    }).then(setEntries).catch(() => {}).finally(() => setLoading(false));
+    }).then(setEntries).catch((err: any) => setLoadError(err?.message || 'request failed')).finally(() => setLoading(false));
   };
   useEffect(load, [dateFrom, dateTo, userFilter, spaceKeyFilter, deptFilter]);
 
@@ -572,8 +576,15 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
   };
 
   const handleDelete = async (id: string) => {
+    setDeleteConfirmId(null);
+    setDeleteError('');
     setEntries((prev) => prev.filter((e) => e.id !== id));
-    try { await api.deleteActivityWorklog(id); } catch { load(); }
+    try {
+      await api.deleteActivityWorklog(id);
+    } catch (err: any) {
+      setDeleteError(`Could not delete the entry: ${err?.message || 'request failed'}`);
+      load();
+    }
   };
 
   return (
@@ -670,8 +681,13 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
         </div>
       )}
 
+      {deleteError && <p className="mb-3 text-[13px] text-red-600">{deleteError}</p>}
       {loading ? (
         <div className="bg-white rounded-xl border border-gray-200 px-5 py-8 text-center text-[13px] text-gray-400">Loading…</div>
+      ) : loadError ? (
+        <div className="bg-white rounded-xl border border-gray-200 px-5 py-8 text-center text-[13px] text-red-600">
+          Couldn&apos;t load the task worklog: {loadError}. <button onClick={load} className="font-semibold underline hover:text-red-800">Retry</button>
+        </div>
       ) : visibleEntries.length === 0 ? (
         <div className="bg-white rounded-xl border border-gray-200 px-5 py-8 text-center text-[13px] text-gray-400">
           {entries.length === 0 ? 'No activity logged yet. Click Create to log your first entry.' : 'No entries match these filters.'}
@@ -703,14 +719,20 @@ function TicketWorklogTab({ userId, userRole, allUsers, spaces }: {
                       {e.activityType === 'Others' && e.customReason ? e.customReason : e.activityType}
                     </td>
                     <td className="px-4 py-2.5 text-[12.5px] font-semibold text-gray-800 whitespace-nowrap">{formatMinutes(e.timeSpentMinutes)}</td>
-                    <td className="px-4 py-2.5 text-[12.5px] text-gray-500 max-w-[280px] truncate">{e.description || '—'}</td>
+                    <td className="px-4 py-2.5 text-[12.5px] text-gray-500 max-w-[280px] truncate" title={e.description || undefined}>{e.description || '—'}</td>
                     <td className="px-4 py-2.5">
-                      {e.userId === userId && (
-                        <button onClick={() => handleDelete(e.id)} title="Delete"
+                      {e.userId === userId && (deleteConfirmId === e.id ? (
+                        <span className="flex items-center gap-2 text-[12px] text-red-700 whitespace-nowrap">
+                          Delete?
+                          <button onClick={() => handleDelete(e.id)} className="font-semibold hover:underline">Yes</button>
+                          <button onClick={() => setDeleteConfirmId(null)} className="text-gray-500 hover:underline">No</button>
+                        </span>
+                      ) : (
+                        <button onClick={() => setDeleteConfirmId(e.id)} title="Delete"
                           className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-red-500 transition-opacity">
                           <Trash2 size={13} />
                         </button>
-                      )}
+                      ))}
                     </td>
                   </tr>
                 ))}
@@ -1091,7 +1113,7 @@ export default function WorklogPage() {
                             {new Date(r.workDate).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
                           </td>
                           <td className="px-4 py-2.5 text-[12.5px] font-semibold text-gray-800 whitespace-nowrap">{formatMinutes(r.timeSpentMinutes || 0)}</td>
-                          <td className="px-4 py-2.5 text-[12.5px] text-gray-500 max-w-[280px] truncate">{r.description || '—'}</td>
+                          <td className="px-4 py-2.5 text-[12.5px] text-gray-500 max-w-[280px] truncate" title={r.description || undefined}>{r.description || '—'}</td>
                         </tr>
                       ))}
                     </Fragment>

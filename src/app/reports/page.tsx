@@ -84,6 +84,8 @@ export default function ReportsPage() {
   const [rsProductType, setRsProductType] = useState(() => searchParams.get('productType') || ''); // '' = All (Content + Message + Email combined)
   const [rsData, setRsData] = useState<any>(null);
   const [rsLoading, setRsLoading] = useState(false);
+  const [rsError, setRsError] = useState('');
+  const [rsReload, setRsReload] = useState(0);
 
   // Team Analytics — ported from the standalone Reports- app; ties into this
   // app's own issues/issue_history, grouped by current_department.
@@ -97,6 +99,8 @@ export default function ReportsPage() {
   const [taTimeSpentSearch, setTaTimeSpentSearch] = useState('');
   const [taTimeSpentSearchDebounced, setTaTimeSpentSearchDebounced] = useState('');
   const [taLoading, setTaLoading] = useState(false);
+  const [taError, setTaError] = useState('');
+  const [taReload, setTaReload] = useState(0);
 
   // Debounced separately from the other Team Analytics filters so a search
   // term doesn't fire one request per keystroke — the dept/date filters
@@ -117,6 +121,7 @@ export default function ReportsPage() {
   useEffect(() => {
     if (!canViewPerformance || tab !== 'team-analytics') return;
     setTaLoading(true);
+    setTaError('');
     const params = {
       dept: taDepts.join(',') || undefined, dateType: taDateType, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined,
       q: taSubTab === 'time-spent' ? (taTimeSpentSearchDebounced || undefined) : undefined,
@@ -127,17 +132,19 @@ export default function ReportsPage() {
         else if (taSubTab === 'aging') setTaAging(d);
         else setTaTimeSpent(d);
       })
-      .catch(() => {
+      .catch((err: any) => {
         if (taSubTab === 'overview') setTaOverview(null);
         else if (taSubTab === 'aging') setTaAging(null);
         else setTaTimeSpent(null);
+        setTaError(err?.message || 'request failed');
       })
       .finally(() => setTaLoading(false));
-  }, [canViewPerformance, tab, taSubTab, taDepts, taDateType, dateFrom, dateTo, taTimeSpentSearchDebounced]);
+  }, [canViewPerformance, tab, taSubTab, taDepts, taDateType, dateFrom, dateTo, taTimeSpentSearchDebounced, taReload]);
 
   useEffect(() => {
     if (!canViewPerformance || tab !== 'resolution-sla') return;
     setRsLoading(true);
+    setRsError('');
     api.getResolutionSla({
       dept: rsDept || undefined,
       productType: rsProductType || undefined,
@@ -145,9 +152,9 @@ export default function ReportsPage() {
       dateTo: dateTo || undefined,
     })
       .then((d: any) => setRsData(d))
-      .catch(() => setRsData(null))
+      .catch((err: any) => { setRsData(null); setRsError(err?.message || 'request failed'); })
       .finally(() => setRsLoading(false));
-  }, [canViewPerformance, tab, rsDept, rsProductType, dateFrom, dateTo]);
+  }, [canViewPerformance, tab, rsDept, rsProductType, dateFrom, dateTo, rsReload]);
 
   const tabs = [
     { id: 'resolution-sla', label: 'Resolution & SLA', icon: ShieldCheck },
@@ -252,7 +259,11 @@ export default function ReportsPage() {
               ) : !rsData ? (
                 <div className="bg-white rounded-xl border border-gray-200 flex flex-col items-center justify-center py-20 text-center">
                   <ShieldCheck size={40} className="mb-3 text-gray-300" />
-                  <p className="text-[15px] font-semibold text-gray-500">No data</p>
+                  {rsError ? (
+                    <p className="text-[14px] font-medium text-red-600 px-6">Couldn&apos;t load this report: {rsError}. <button onClick={() => setRsReload(n => n + 1)} className="font-semibold underline hover:text-red-800">Retry</button></p>
+                  ) : (
+                    <p className="text-[15px] font-semibold text-gray-500">No data</p>
+                  )}
                 </div>
               ) : (
                 <>
@@ -578,7 +589,11 @@ export default function ReportsPage() {
                 !taOverview ? (
                   <div className="bg-white rounded-lg shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex flex-col items-center justify-center py-20 text-center">
                     <LayoutGrid size={40} className="mb-3 text-gray-300" />
+                    {taError ? (
+                    <p className="text-[14px] font-medium text-red-600 px-6">Couldn&apos;t load this report: {taError}. <button onClick={() => setTaReload(n => n + 1)} className="font-semibold underline hover:text-red-800">Retry</button></p>
+                  ) : (
                     <p className="text-[15px] font-semibold text-gray-500">No data</p>
+                  )}
                   </div>
                 ) : (
                   <div className="space-y-5">
@@ -668,7 +683,11 @@ export default function ReportsPage() {
                 !taAging ? (
                   <div className="bg-white rounded-lg shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex flex-col items-center justify-center py-20 text-center">
                     <Clock size={40} className="mb-3 text-gray-300" />
+                    {taError ? (
+                    <p className="text-[14px] font-medium text-red-600 px-6">Couldn&apos;t load this report: {taError}. <button onClick={() => setTaReload(n => n + 1)} className="font-semibold underline hover:text-red-800">Retry</button></p>
+                  ) : (
                     <p className="text-[15px] font-semibold text-gray-500">No data</p>
+                  )}
                   </div>
                 ) : (
                   <div className="space-y-5">
@@ -729,7 +748,7 @@ export default function ReportsPage() {
                             {taAging.tickets.slice(0, 200).map((t: any) => (
                               <tr key={t.id} className="hover:bg-[#f5f7ff]">
                                 <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] font-semibold text-[#4361ee]">{t.cfKey || t.key}</td>
-                                <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#2b2d42] max-w-[320px] truncate">{t.summary}</td>
+                                <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#2b2d42] max-w-[320px] truncate" title={t.summary}>{t.summary}</td>
                                 <td className="px-2.5 py-1.5 border-b border-[#f0f0f0]"><TaPriorityBadge priority={t.priority} /></td>
                                 <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#6b7280]">{t.status || '—'}</td>
                                 <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#6b7280]">{t.assignee || '—'}</td>
@@ -750,7 +769,11 @@ export default function ReportsPage() {
                 !taTimeSpent ? (
                   <div className="bg-white rounded-lg shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex flex-col items-center justify-center py-20 text-center">
                     <Timer size={40} className="mb-3 text-gray-300" />
+                    {taError ? (
+                    <p className="text-[14px] font-medium text-red-600 px-6">Couldn&apos;t load this report: {taError}. <button onClick={() => setTaReload(n => n + 1)} className="font-semibold underline hover:text-red-800">Retry</button></p>
+                  ) : (
                     <p className="text-[15px] font-semibold text-gray-500">No data</p>
+                  )}
                   </div>
                 ) : (
                   <div className="space-y-5">
@@ -795,7 +818,7 @@ export default function ReportsPage() {
                               .map((t: any) => (
                                 <tr key={t.id} className="hover:bg-[#f5f7ff]">
                                   <td className="sticky left-0 z-[1] bg-white px-2.5 py-1.5 border-b border-[#f0f0f0] border-r border-[#e5e7eb] font-semibold text-[#4361ee]">{t.cfKey || t.key}</td>
-                                  <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#2b2d42] max-w-[280px] truncate">{t.summary}</td>
+                                  <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#2b2d42] max-w-[280px] truncate" title={t.summary}>{t.summary}</td>
                                   <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#6b7280]">{t.assignee}</td>
                                   <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#6b7280]">{t.department}</td>
                                   <td className="px-2.5 py-1.5 border-b border-[#f0f0f0] text-[#6b7280]">{t.productType || '—'}</td>
