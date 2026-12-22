@@ -113,6 +113,13 @@ export default function Header() {
     setShowNotifications(false);
     setShowUserMenu(false);
   };
+  // Escape closes the notifications / profile menus.
+  useEffect(() => {
+    if (!showNotifications && !showUserMenu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setShowNotifications(false); setShowUserMenu(false); } };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [showNotifications, showUserMenu]);
 
   const closeSearch = () => {
     setSearchOpen(false);
@@ -250,7 +257,8 @@ export default function Header() {
               onFocus={() => { setSearchFocused(true); if (searchQuery.trim()) setSearchOpen(true); }}
               onBlur={() => setSearchFocused(false)}
               onKeyDown={handleSearchKeyDown}
-              placeholder="Search anything…"
+              placeholder="Search tickets by key or text…"
+              aria-label="Search tickets"
               className="flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-blue-200/60 min-w-0"
             />
             {searchQuery && (
@@ -295,7 +303,7 @@ export default function Header() {
                       <span className="text-[13px] text-gray-800 truncate">{issue.summary}</span>
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-[11px] text-gray-400">{(issue as any).spaceName || issue.spaceKey || issue.spaceId}</span>
+                      <span className="text-[11px] text-gray-400">{(issue as any).spaceName || issue.spaceKey || ''}</span>
                       {issue.status?.name && (
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
                           style={{ color: issue.status.color, backgroundColor: `${issue.status.color}18`, border: `1px solid ${issue.status.color}40` }}>
@@ -341,6 +349,9 @@ export default function Header() {
               closeAll();
               setShowNotifications((v) => !v);
             }}
+            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+            title="Notifications"
+            aria-expanded={showNotifications}
             className="relative flex h-9 w-9 items-center justify-center rounded-md text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
           >
             <Bell size={17} />
@@ -424,7 +435,7 @@ export default function Header() {
                         {!n.isRead && (
                           <button
                             onClick={(e) => { e.stopPropagation(); api.markRead(n.id); loadNotifications(); }}
-                            className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity text-[10px] text-blue-500 hover:text-blue-700 whitespace-nowrap mt-0.5"
+                            className="flex-shrink-0 opacity-50 group-hover:opacity-100 focus:opacity-100 transition-opacity text-[10px] text-blue-500 hover:text-blue-700 whitespace-nowrap mt-0.5"
                             title="Mark as read"
                           >
                             ✓ Read
@@ -444,6 +455,8 @@ export default function Header() {
         {isPrivileged && (
           <Link
             href="/settings"
+            aria-label="Settings"
+            title="Settings"
             className="flex h-9 w-9 items-center justify-center rounded-md text-gray-300 transition-colors hover:bg-white/10 hover:text-white"
           >
             <Settings size={17} />
@@ -456,6 +469,9 @@ export default function Header() {
               closeAll();
               setShowUserMenu((v) => !v);
             }}
+            aria-label="Your profile and settings"
+            title="Your profile"
+            aria-expanded={showUserMenu}
             className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white/40 bg-white/20 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-white/30"
           >
             {getInitials(user?.firstName, user?.lastName)}

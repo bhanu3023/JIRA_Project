@@ -789,28 +789,35 @@ export default function Sidebar() {
               <div key={space.id} className="group/space relative">
                 <Link
                   href={`/spaces/${space.key}`}
-                  onClick={(e) => {
-                    if (isThisSpaceActive) {
-                      e.preventDefault();
-                      toggleSpaceExpand(space.key);
-                    } else {
-                      setCollapsedSpaces((prev) => { const n = new Set(prev); n.delete(space.key); try { localStorage.setItem('sidebar_collapsed_spaces', JSON.stringify([...n])); } catch {} return n; });
-                    }
+                  // Clicking the name always navigates (to the space landing
+                  // page); collapsing is only via the separate chevron button.
+                  onClick={() => {
+                    setCollapsedSpaces((prev) => { if (!prev.has(space.key)) return prev; const n = new Set(prev); n.delete(space.key); try { localStorage.setItem('sidebar_collapsed_spaces', JSON.stringify([...n])); } catch {} return n; });
                   }}
                   className={cn(
                     'relative flex items-center gap-3 rounded-lg px-2.5 py-[7px] text-[13px] font-medium transition-colors',
                     isThisSpaceActive
                       ? 'bg-white font-semibold text-indigo-700 shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-indigo-100'
                       : 'text-gray-600 hover:bg-white/80 hover:text-gray-900',
+                    isThisSpaceActive && (isPrivileged ? 'pr-14' : 'pr-8'),
                   )}
                 >
                   {isThisSpaceActive && <span aria-hidden="true" className="absolute -left-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-indigo-600" />}
                   <SpaceIcon icon={space.icon} spaceKey={space.key} spaceName={space.name} spaceType={space.type} size="sm" />
                   <span className="flex-1 truncate">{space.name}</span>
-                  {isThisSpaceActive && (
-                    <ChevronDown size={12} className={cn('text-gray-400 transition-transform flex-shrink-0', collapsedSpaces.has(space.key) ? '-rotate-90' : '')} />
-                  )}
                 </Link>
+                {isThisSpaceActive && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleSpaceExpand(space.key); }}
+                    aria-label={collapsedSpaces.has(space.key) ? 'Expand' : 'Collapse'}
+                    title={collapsedSpaces.has(space.key) ? 'Expand' : 'Collapse'}
+                    aria-expanded={!collapsedSpaces.has(space.key)}
+                    className={cn('absolute top-[17px] z-10 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-700', isPrivileged ? 'right-8' : 'right-2')}
+                  >
+                    <ChevronDown size={12} className={cn('transition-transform', collapsedSpaces.has(space.key) ? '-rotate-90' : '')} />
+                  </button>
+                )}
 
                 {/* Inline sub-nav when this space is active and not collapsed */}
                 {isThisSpaceActive && !collapsedSpaces.has(space.key) && (
@@ -874,7 +881,6 @@ export default function Sidebar() {
                           router.push(`/spaces/${space.key}/settings`);
                         }}
                       />
-                      <ContextMenuItem icon={<Archive size={13} />} label="Archive" onClick={() => setSpaceMenuId(null)} />
                       <ContextMenuItem
                         icon={<Trash2 size={13} />}
                         label="Delete"
@@ -1076,7 +1082,35 @@ function SMSpaceSubNav({ spaceKey, pathname, spaceType }: { spaceKey: string; pa
     setNewQueueName(''); setNewQueueMembers([]); setShowCreateQueue(false);
   };
 
-  const deleteQueue = (id: string) => mutateQueues(current => current.filter(q => q.id !== id));
+  // Waits for the PUT and only drops the queue on success; on failure shows
+  // an inline error and reloads the real list (was: removed locally and
+  // swallowed the error, so a failed delete looked like it worked).
+  const deleteQueue = async (id: string) => {
+    setQueueError(null);
+    let latest = customQueues;
+    try {
+      const fresh = await api.request<any[]>(`custom-queues/${spaceKey}`);
+      if (Array.isArray(fresh)) latest = fresh as CustomQueue[];
+    } catch { /* fall back to local state */ }
+    const next = latest.filter(q => q.id !== id);
+    try {
+      await api.request(`custom-queues/${spaceKey}`, { method: 'PUT', body: JSON.stringify(next) });
+      setCustomQueues(next);
+      try { localStorage.setItem(`custom_queues_${spaceKey}`, JSON.stringify(next)); } catch {}
+    } catch (e: any) {
+      setQueueError({ id, msg: `Couldn't delete queue: ${e?.message || 'please try again'}` });
+      loadQueues();
+    }
+  };
+  const [queueDeleteConfirm, setQueueDeleteConfirm] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<{ id: string; msg: string } | null>(null);
+  // Escape closes the queue "⋯" menu (click-outside is handled by its backdrop).
+  useEffect(() => {
+    if (!queueMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setQueueMenuOpen(null); setQueueDeleteConfirm(null); } };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [queueMenuOpen]);
 
   useEffect(() => {
     // Fetch exact open count from DB (excludeDone filters at DB level → total is accurate)
@@ -1203,13 +1237,29 @@ function SMSpaceSubNav({ spaceKey, pathname, spaceType }: { spaceKey: string; pa
                             People & Access tab) for just this one queue. */}
                         <div className="relative flex-shrink-0">
                           {(canManageSpace || (q.adminIds || []).includes(user?.id || '')) && <button
-                            onClick={e => { e.stopPropagation(); setQueueMenuOpen(isMenuOpen ? null : q.id); setQueuePanelOpen(null); }}
-                            className="hidden group-hover:flex w-6 h-6 items-center justify-center rounded text-gray-400 hover:text-gray-700 hover:bg-gray-200">
+                            onClick={e => { e.stopPropagation(); setQueueMenuOpen(isMenuOpen ? null : q.id); setQueuePanelOpen(null); setQueueDeleteConfirm(null); }}
+                            aria-label={`Queue actions for ${q.name}`}
+                            title="Queue actions"
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            className="flex opacity-40 group-hover:opacity-100 focus:opacity-100 w-6 h-6 items-center justify-center rounded text-gray-400 hover:text-gray-700 hover:bg-gray-200">
                             <MoreHorizontal size={13} />
                           </button>}
                           {isMenuOpen && (
-                            <div className="absolute right-0 top-7 z-50 w-44 bg-white border border-gray-200 rounded-lg shadow-lg py-1"
-                              onMouseLeave={() => setQueueMenuOpen(null)}>
+                            <>
+                            <div className="fixed inset-0 z-40" onClick={() => { setQueueMenuOpen(null); setQueueDeleteConfirm(null); }} />
+                            {queueDeleteConfirm === q.id ? (
+                              <div role="alertdialog" className="absolute right-0 top-7 z-50 w-60 bg-white border border-gray-200 rounded-lg shadow-lg p-3">
+                                <p className="text-[12px] text-gray-700">Delete queue <strong>{q.name}</strong>? Tickets stay; the queue, its members and SLA are removed.</p>
+                                <div className="mt-2 flex justify-end gap-2">
+                                  <button onClick={() => setQueueDeleteConfirm(null)}
+                                    className="px-2.5 py-1 text-[12px] rounded border border-gray-200 text-gray-600 hover:bg-gray-50">No</button>
+                                  <button onClick={() => { setQueueMenuOpen(null); setQueueDeleteConfirm(null); deleteQueue(q.id); }}
+                                    className="px-2.5 py-1 text-[12px] rounded bg-red-600 text-white hover:bg-red-700">Yes, delete</button>
+                                </div>
+                              </div>
+                            ) : (
+                            <div role="menu" className="absolute right-0 top-7 z-50 w-44 bg-white border border-gray-200 rounded-lg shadow-lg py-1">
                               <button
                                 onClick={() => {
                                   setQueueMenuOpen(null);
@@ -1221,17 +1271,25 @@ function SMSpaceSubNav({ spaceKey, pathname, spaceType }: { spaceKey: string; pa
                               </button>
                               <div className="my-0.5 h-px bg-gray-100" />
                               <button
-                                onClick={() => { setQueueMenuOpen(null); deleteQueue(q.id); }}
+                                onClick={() => setQueueDeleteConfirm(q.id)}
                                 className="flex w-full items-center gap-2 px-3 py-2 text-[12px] text-red-600 hover:bg-red-50">
                                 <X size={12} />
                                 Delete queue
                               </button>
                             </div>
+                            )}
+                            </>
                           )}
                         </div>
                       </div>
                         );
                       })()}
+                      {queueError?.id === q.id && (
+                        <p role="alert" className="mx-2 mt-0.5 text-[11px] text-red-600">
+                          {queueError.msg}{' '}
+                          <button onClick={() => setQueueError(null)} className="underline">Dismiss</button>
+                        </p>
+                      )}
 
                       {/* Sub-items */}
                       {isSubExpanded && (

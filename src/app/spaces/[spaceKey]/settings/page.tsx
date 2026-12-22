@@ -442,10 +442,14 @@ function PeopleSection({
                                   body: JSON.stringify({ isActive: false }),
                                 });
                                 onReload();
+                              } catch (e: any) {
+                                // Shown inline on the row (same slot as the resend-invite result).
+                                setResendMsg({ id: m.id, ok: false, text: `Couldn't suspend: ${e?.message || 'please try again'}` });
                               } finally { setSuspendingId(null); }
                             }}
+                            title="Deactivates the user's login everywhere, not just in this space"
                             className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-gray-700 hover:bg-yellow-50 hover:text-yellow-700 disabled:opacity-50">
-                            <Power size={13} /> {suspendingId === m.id ? 'Suspending…' : 'Suspend'}
+                            <Power size={13} /> {suspendingId === m.id ? 'Suspending…' : 'Suspend account (all spaces)'}
                           </button>
                           {/* Divider */}
                           <div className="border-t border-gray-100 my-1" />
@@ -466,11 +470,11 @@ function PeopleSection({
                                 }
                                 await api.request(`/spaces/${spaceKey}/members/${memberId}`, { method: 'DELETE' });
                                 onReload();
-                              } catch { alert('Network error. Please try again.'); }
+                              } catch (e: any) { setResendMsg({ id: m.id, ok: false, text: `Couldn't remove: ${e?.message || 'please try again'}` }); }
                               finally { setRemovingId(null); }
                             }}
                             className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-red-600 hover:bg-red-50 disabled:opacity-50">
-                            <Trash2 size={13} /> {removingId === m.id ? 'Removing…' : 'Delete'}
+                            <Trash2 size={13} /> {removingId === m.id ? 'Removing…' : 'Remove from space'}
                           </button>
                         </div>
                       )}
@@ -635,11 +639,14 @@ function PeopleSection({
   );
 }
 
-function ToggleSwitch({ defaultOn = false }: { defaultOn?: boolean }) {
+// Only used by the Customer permissions / Notifications tabs, which have no
+// backend yet -- rendered disabled so nobody thinks a toggle was saved.
+function ToggleSwitch({ defaultOn = false, disabled = false }: { defaultOn?: boolean; disabled?: boolean }) {
   const [on, setOn] = useState(defaultOn);
   return (
-    <button onClick={() => setOn(v => !v)}
-      className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full border-2 border-transparent cursor-pointer transition-colors ${on ? 'bg-blue-600' : 'bg-gray-200'}`}>
+    <button onClick={() => { if (!disabled) setOn(v => !v); }} disabled={disabled} aria-pressed={on}
+      title={disabled ? 'Coming soon — not saved yet' : undefined}
+      className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full border-2 border-transparent transition-colors ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'} ${on ? 'bg-blue-600' : 'bg-gray-200'}`}>
       <span className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transform transition duration-200 ${on ? 'translate-x-4' : 'translate-x-0'}`} />
     </button>
   );
@@ -1580,10 +1587,7 @@ function EmailTab({
                         }} className="w-full text-left px-4 py-2 text-[13px] text-gray-700 hover:bg-gray-50">
                           Send test email
                         </button>
-                        <button onClick={() => { alert('Email channel disabled.'); setEmailActionsMenuId(null); }}
-                          className="w-full text-left px-4 py-2 text-[13px] text-gray-700 hover:bg-gray-50">
-                          Disable
-                        </button>
+                        {/* "Disable" removed: it only showed an alert and changed nothing. */}
                         <div className="border-t border-gray-100 my-1" />
                         <button onClick={async () => {
                           if (!window.confirm(`Remove ${email.address}? Emails to this address will no longer create tickets.`)) return;
@@ -3414,10 +3418,16 @@ function SpaceSettingsContent() {
     }
   }, [currentSpace]);
 
+  // Inline errors/confirm for General save and the SLA list (previously
+  // failures were swallowed and the UI updated as if they had succeeded).
+  const [generalError, setGeneralError] = useState('');
+  const [slaError, setSlaError] = useState('');
+  const [slaDeleteConfirm, setSlaDeleteConfirm] = useState<string | null>(null);
   const handleAddMember  = async (userId: string, role = 'member', department = '') => { await api.addSpaceMember(spaceKey, { userId, role, department: department || null }); loadSpace(spaceKey, true); };
   const handleAddLabel   = async (e: React.FormEvent) => { e.preventDefault(); await api.createLabel({ spaceKey, ...newLabel }); setNewLabel({ name: '', color: '#3B82F6' }); api.getLabels(spaceKey).then(setLabels); };
   const handleSaveGeneral = async () => {
     setSaving(true);
+    setGeneralError('');
     try {
       await api.updateSpace(spaceKey, { name: spaceName, description: spaceDesc, icon: spaceIcon });
       // Directly update the store so the sidebar + header reflect the new name immediately
@@ -3431,7 +3441,8 @@ function SpaceSettingsContent() {
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     }
-    catch {} finally { setSaving(false); }
+    catch (e: any) { setGeneralError(`Couldn't save: ${e?.message || 'please try again'}`); }
+    finally { setSaving(false); }
   };
 
   if (!currentSpace) return (
@@ -3442,7 +3453,7 @@ function SpaceSettingsContent() {
   );
 
   return (
-    <div className="flex gap-0 h-screen overflow-hidden">
+    <div className="flex gap-0 h-full overflow-hidden">
       {showCreateSLA && <CreateSLAModal onClose={() => setShowCreateSLA(false)} onCreate={async sla => {
         try {
           const created = await api.createSLA(spaceKey, sla);
@@ -3638,6 +3649,7 @@ function SpaceSettingsContent() {
                 className="flex items-center gap-2 bg-blue-600 text-white px-5 py-2 rounded-lg text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 transition-all">
                 {saved ? <><Check size={14} /> Saved!</> : saving ? 'Saving…' : 'Save changes'}
               </button>
+              {generalError && <p role="alert" className="text-sm text-red-600">{generalError}</p>}
             </div>
           </Section>
         )}
@@ -3719,6 +3731,7 @@ function SpaceSettingsContent() {
         {/* Customer permissions */}
         {tab === 'customer' && (
           <Section title="Customer permissions" description="Control how customers can raise and view requests.">
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">Coming soon — these settings are not saved yet.</p>
             <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-5">
               {[
                 { icon: Globe,  label: 'Anyone can submit a request',         desc: 'Customers do not need an account.',                    on: false },
@@ -3731,7 +3744,7 @@ function SpaceSettingsContent() {
                     <div className="w-9 h-9 rounded-lg bg-blue-50 flex items-center justify-center flex-shrink-0 mt-0.5"><Icon size={16} className="text-blue-600" /></div>
                     <div><p className="text-sm font-semibold text-gray-800">{item.label}</p><p className="text-xs text-gray-500 mt-0.5">{item.desc}</p></div>
                   </div>
-                  <ToggleSwitch defaultOn={item.on} />
+                  <ToggleSwitch defaultOn={item.on} disabled />
                 </div>
               ); })}
             </div>
@@ -3741,6 +3754,7 @@ function SpaceSettingsContent() {
         {/* Notifications */}
         {tab === 'notifications' && (
           <Section title="Notifications" description="Configure when and how team members are notified.">
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">Coming soon — these settings are not saved yet.</p>
             <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
               {[
                 { label: 'Issue assigned to me',        desc: 'Notify when an issue is assigned to you.',               on: true  },
@@ -3753,7 +3767,7 @@ function SpaceSettingsContent() {
               ].map(n => (
                 <div key={n.label} className="flex items-center justify-between pb-4 border-b border-gray-100 last:border-0 last:pb-0">
                   <div><p className="text-sm font-semibold text-gray-800">{n.label}</p><p className="text-xs text-gray-500">{n.desc}</p></div>
-                  <ToggleSwitch defaultOn={n.on} />
+                  <ToggleSwitch defaultOn={n.on} disabled />
                 </div>
               ))}
             </div>
@@ -3761,16 +3775,26 @@ function SpaceSettingsContent() {
         )}
 
         {/* ── SLAs ── */}
+        {tab === 'sla' && slaError && (
+          <div role="alert" className="mb-4 flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+            <span className="flex-1">{slaError}</span>
+            <button onClick={() => setSlaError('')} aria-label="Dismiss" className="text-red-500 hover:text-red-700"><X size={14} /></button>
+          </div>
+        )}
         {tab === 'sla' && (
           selectedSLA ? (
             <SLADetailView
               sla={selectedSLA}
               spaceStatuses={spaceStatuses}
-              onBack={() => setSelectedSLA(null)}
+              onBack={() => { setSelectedSLA(null); setSlaError(''); }}
               onSave={async updated => {
+                setSlaError('');
                 try {
                   await api.updateSLA(spaceKey, updated.id, updated);
-                } catch {}
+                } catch (e: any) {
+                  setSlaError(`Couldn't save SLA: ${e?.message || 'please try again'}`);
+                  return;
+                }
                 setSlas(prev => prev.map(s => s.id === updated.id ? updated : s));
                 setSelectedSLA(updated);
               }}
@@ -3813,7 +3837,9 @@ function SpaceSettingsContent() {
                               onClick={async () => {
                                 const next = sla.status === 'active' ? 'inactive' : 'active';
                                 const updated = { ...sla, status: next as 'active' | 'inactive' };
-                                try { await api.updateSLA(spaceKey, sla.id, { status: next }); } catch {}
+                                setSlaError('');
+                                try { await api.updateSLA(spaceKey, sla.id, { status: next }); }
+                                catch (e: any) { setSlaError(`Couldn't ${next === 'active' ? 'enable' : 'disable'} "${sla.name}": ${e?.message || 'please try again'}`); return; }
                                 setSlas(prev => prev.map(s => s.id === sla.id ? updated : s));
                               }}
                               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all ${
@@ -3827,13 +3853,24 @@ function SpaceSettingsContent() {
                             </button>
                           </td>
                           <td className="px-5 py-3.5 text-right" onClick={e => e.stopPropagation()}>
+                            {slaDeleteConfirm === sla.id ? (
+                              <div className="flex items-center justify-end gap-2 text-xs text-gray-700 whitespace-nowrap">
+                                <span>Delete &quot;{sla.name}&quot;?</span>
+                                <button onClick={async () => {
+                                  setSlaDeleteConfirm(null);
+                                  setSlaError('');
+                                  try { await api.deleteSLA(spaceKey, sla.id); }
+                                  catch (e: any) { setSlaError(`Couldn't delete "${sla.name}": ${e?.message || 'please try again'}`); return; }
+                                  setSlas(s => s.filter(x => x.id !== sla.id));
+                                }} className="px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700">Yes</button>
+                                <button onClick={() => setSlaDeleteConfirm(null)} className="px-2 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">No</button>
+                              </div>
+                            ) : (
                             <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <button onClick={() => setSelectedSLA(sla)} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors"><Edit2 size={13} /></button>
-                              <button onClick={async () => {
-                                try { await api.deleteSLA(spaceKey, sla.id); } catch {}
-                                setSlas(s => s.filter(x => x.id !== sla.id));
-                              }} className="p-1.5 rounded hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"><Trash2 size={13} /></button>
+                              <button onClick={() => setSelectedSLA(sla)} title="Edit SLA" aria-label={`Edit ${sla.name}`} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors"><Edit2 size={13} /></button>
+                              <button onClick={() => setSlaDeleteConfirm(sla.id)} title="Delete SLA" aria-label={`Delete ${sla.name}`} className="p-1.5 rounded hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"><Trash2 size={13} /></button>
                             </div>
+                            )}
                           </td>
                         </tr>
                       );

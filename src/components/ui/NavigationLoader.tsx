@@ -21,7 +21,11 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import DotLoader from './DotLoader';
 
 const SHOW_DELAY_MS = 150;  // only show if still pending after this long
-const MAX_DISPLAY_MS = 2000; // safety cap — loader never stays longer than 2s
+// Safety cap for genuinely hung navigations only. Was 2s, which hid the
+// overlay while the route was still pending and left the OLD page on screen
+// (e.g. "All Tickets" still showing the Queues grid). The overlay now stays
+// until pathname/searchParams actually change.
+const MAX_DISPLAY_MS = 15000;
 
 export default function NavigationLoader() {
   const pathname     = usePathname();

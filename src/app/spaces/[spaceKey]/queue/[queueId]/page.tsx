@@ -927,6 +927,8 @@ function RoundRobinTab({ spaceKey, queueName, spaceMembers }: {
   const [showAddRule, setShowAddRule] = useState(false);
   const [ruleProductType, setRuleProductType] = useState('');
   const [ruleAgentSearch, setRuleAgentSearch] = useState('');
+  // Inline "Remove X? Yes / No" confirm for agent ('agent:<id>') and rule ('rule:<type>') rows.
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   // Load existing RR config for this department
   useEffect(() => {
@@ -1010,7 +1012,9 @@ function RoundRobinTab({ spaceKey, queueName, spaceMembers }: {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          {savedMsg && <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-600"><Check size={14} />{savedMsg}</span>}
+          {savedMsg && (savedMsg.startsWith('Failed')
+            ? <span role="alert" className="text-[12.5px] font-medium text-red-600">{savedMsg}</span>
+            : <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-600"><Check size={14} />{savedMsg}</span>)}
           <button onClick={() => setShowAdd(v => !v)}
             className="flex items-center gap-1.5 px-4 py-2.5 bg-blue-600 text-white text-[13px] font-medium rounded-lg hover:bg-blue-700 transition-colors">
             <Plus size={14} /> Add agent
@@ -1107,11 +1111,21 @@ function RoundRobinTab({ spaceKey, queueName, spaceMembers }: {
                 </button>
               </div>
               <div className="flex justify-end">
-                <button onClick={() => removeAgent(agent.userId)}
+                <button onClick={() => setConfirmRemove(`agent:${agent.userId}`)}
+                  title={`Remove ${agent.name} from round robin`} aria-label={`Remove ${agent.name} from round robin`}
                   className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-300 hover:text-red-500 hover:bg-red-50 transition-colors">
                   <Trash2 size={14} />
                 </button>
               </div>
+              {confirmRemove === `agent:${agent.userId}` && (
+                <div className="col-span-5 mt-2 flex items-center justify-end gap-2 text-[12px] text-gray-700">
+                  <span>Remove <strong>{agent.name}</strong> from round robin?</span>
+                  <button onClick={() => { setConfirmRemove(null); removeAgent(agent.userId); }}
+                    className="px-2.5 py-1 rounded bg-red-600 text-white hover:bg-red-700">Yes, remove</button>
+                  <button onClick={() => setConfirmRemove(null)}
+                    className="px-2.5 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">No</button>
+                </div>
+              )}
             </div>
           ))
         )}
@@ -1186,10 +1200,21 @@ function RoundRobinTab({ spaceKey, queueName, spaceMembers }: {
                     <span className="text-[13px] font-medium text-gray-800">{rule.name}</span>
                   </div>
                 </div>
-                <button onClick={() => removeRule(rule.productType)}
+                {confirmRemove === `rule:${rule.productType}` ? (
+                  <div className="flex items-center gap-2 text-[12px] text-gray-700">
+                    <span>Remove this rule?</span>
+                    <button onClick={() => { setConfirmRemove(null); removeRule(rule.productType); }}
+                      className="px-2.5 py-1 rounded bg-red-600 text-white hover:bg-red-700">Yes</button>
+                    <button onClick={() => setConfirmRemove(null)}
+                      className="px-2.5 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">No</button>
+                  </div>
+                ) : (
+                <button onClick={() => setConfirmRemove(`rule:${rule.productType}`)}
+                  title={`Remove ${rule.productType} rule`} aria-label={`Remove ${rule.productType} rule`}
                   className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-300 hover:text-red-500 hover:bg-red-50 transition-colors">
                   <Trash2 size={14} />
                 </button>
+                )}
               </div>
             ))}
           </div>
@@ -1244,6 +1269,11 @@ export default function QueueSettingsPage() {
   }, [showAddMember]);
   const [spaceName, setSpaceName] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
+  // Set by persistQueue on failure (shown as a red bar on every tab) -- it used
+  // to swallow errors while callers still showed "Saved!".
+  const [persistError, setPersistError] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const [memberConfirm, setMemberConfirm] = useState<{ id: string; action: 'remove' | 'suspend' } | null>(null);
   const [policies, setPolicies] = useState<SLAPolicy[]>([]);
   const [dbSlaIds, setDbSlaIds] = useState<Record<string, string>>({}); // policyId → DB id
 
@@ -1305,7 +1335,8 @@ export default function QueueSettingsPage() {
     }).catch(() => {});
   }, [spaceKey]);
 
-  const persistQueue = async (updated: CustomQueue) => {
+  const persistQueue = async (updated: CustomQueue): Promise<boolean> => {
+    setPersistError('');
     try {
       // Was GET custom-queues/:spaceKey (which the server filters to only the
       // caller's OWN queues if they're not an admin/manager) → replace this
@@ -1321,8 +1352,13 @@ export default function QueueSettingsPage() {
         localStorage.setItem(`custom_queues_${spaceKey}`, JSON.stringify(list.map(q => q.id === queueId ? updated : q)));
       } catch {}
       setQueue(updated);
-    } catch {}
+      return true;
+    } catch (e: any) {
+      setPersistError(`Failed to save — ${e?.message || 'please try again'}`);
+      return false;
+    }
   };
+  const flashSaved = () => { setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000); };
 
   // Unlike persistQueue's plain PATCH (which only ever updates the queue
   // object's own fields), a rename needs the dedicated backend endpoint --
@@ -1360,7 +1396,7 @@ export default function QueueSettingsPage() {
   const savePolicies = async (p: SLAPolicy[]) => {
     if (!queue) return;
     const updated = { ...queue, slaPolicies: p };
-    persistQueue(updated);
+    const ok = await persistQueue(updated);
     setPolicies(p);
     // Persist each policy to DB so SLA timings work in Sent/Watching
     const newIds = { ...dbSlaIds };
@@ -1396,7 +1432,7 @@ export default function QueueSettingsPage() {
       } catch { /* non-critical — localStorage copy still works */ }
     }
     setDbSlaIds(newIds);
-    setSavedMsg('Saved');
+    if (ok) setSavedMsg('Saved');
     setTimeout(() => setSavedMsg(''), 2000);
   };
 
@@ -1446,7 +1482,7 @@ export default function QueueSettingsPage() {
     setMemberSearch(''); setShowAddMember(false);
   };
 
-  if (!queue) return <div className="flex items-center justify-center h-screen text-gray-400 text-[13px]">Loading queue…</div>;
+  if (!queue) return <div className="flex items-center justify-center h-full text-gray-400 text-[13px]">Loading queue…</div>;
 
   // Use allUsers for member search so invited users who logged in also appear
   const userPool = allUsers.length > 0 ? allUsers : spaceMembers;
@@ -1455,7 +1491,7 @@ export default function QueueSettingsPage() {
   const suspended = queue.suspendedIds || [];
 
   return (
-    <div className="flex h-screen bg-gray-50">
+    <div className="flex h-full bg-gray-50">
       {/* Left sidebar */}
       <div className="w-56 flex-shrink-0 bg-white border-r border-gray-200 flex flex-col">
         <div className="px-4 py-4 border-b border-gray-100">
@@ -1552,6 +1588,12 @@ export default function QueueSettingsPage() {
 
       {/* Main content */}
       <div className="flex-1 overflow-y-auto">
+        {persistError && (
+          <div role="alert" className="flex items-center gap-3 px-8 py-2.5 bg-red-50 border-b border-red-200 text-[12.5px] text-red-700">
+            <span className="flex-1">{persistError}</span>
+            <button onClick={() => setPersistError('')} aria-label="Dismiss" className="text-red-500 hover:text-red-700"><X size={13} /></button>
+          </div>
+        )}
         {/* ── PEOPLE & ACCESS ── */}
         {tab === 'people' && (
           <div className="max-w-6xl mx-auto px-8 py-8">
@@ -1657,12 +1699,21 @@ export default function QueueSettingsPage() {
                             </select>
                           </td>
                           <td className="px-6 py-4">
+                            {memberConfirm?.id === mb.id ? (
+                              <div className="flex items-center justify-end gap-2 text-[12px] text-gray-700">
+                                <span>{memberConfirm?.action === 'remove' ? `Remove ${mb.firstName || 'this member'} from ${queue.name}?` : `Suspend ${mb.firstName || 'this member'} in ${queue.name}?`}</span>
+                                <button onClick={() => { const isRemove = memberConfirm?.action === 'remove'; setMemberConfirm(null); if (isRemove) removeMember(mb.id); else suspendMember(mb.id); }}
+                                  className={`px-2.5 py-1 rounded text-white ${memberConfirm?.action === 'remove' ? 'bg-red-600 hover:bg-red-700' : 'bg-amber-600 hover:bg-amber-700'}`}>Yes</button>
+                                <button onClick={() => setMemberConfirm(null)} className="px-2.5 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">No</button>
+                              </div>
+                            ) : (
                             <div className="flex items-center justify-end gap-2">
                               {isSuspended
                                 ? <button onClick={() => reactivate(mb.id)} className="text-[12px] font-medium text-emerald-600 hover:text-emerald-800 px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 transition-colors">Reactivate</button>
-                                : <button onClick={() => suspendMember(mb.id)} className="text-[12px] font-medium text-amber-600 hover:text-amber-800 px-3 py-1.5 rounded-lg border border-amber-200 hover:bg-amber-50 transition-colors">Suspend</button>}
-                              <button onClick={() => removeMember(mb.id)} className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-300 hover:text-red-500 hover:bg-red-50 transition-colors"><Trash2 size={14} /></button>
+                                : <button onClick={() => setMemberConfirm({ id: mb.id, action: 'suspend' })} title={`Suspend in ${queue.name} (stays a member, gets no tickets)`} className="text-[12px] font-medium text-amber-600 hover:text-amber-800 px-3 py-1.5 rounded-lg border border-amber-200 hover:bg-amber-50 transition-colors">Suspend</button>}
+                              <button onClick={() => setMemberConfirm({ id: mb.id, action: 'remove' })} title={`Remove from ${queue.name}`} aria-label={`Remove ${mb.firstName || ''} ${mb.lastName || ''} from ${queue.name}`.replace(/\s+/g, ' ')} className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-300 hover:text-red-500 hover:bg-red-50 transition-colors"><Trash2 size={14} /></button>
                             </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1777,9 +1828,9 @@ export default function QueueSettingsPage() {
                   <button
                     onClick={async () => {
                       setWorkflowSaving(true);
-                      await persistQueue({ ...queue, workflowSpaceKey: '' });
+                      const ok = await persistQueue({ ...queue, workflowSpaceKey: '' });
                       setWorkflowSaving(false);
-                      setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000);
+                      if (ok) flashSaved();
                     }}
                     className={cn(
                       'flex items-center gap-3 px-4 py-3 rounded-xl border-2 text-left transition-all',
@@ -1799,9 +1850,9 @@ export default function QueueSettingsPage() {
                       key={s.key}
                       onClick={async () => {
                         setWorkflowSaving(true);
-                        await persistQueue({ ...queue, workflowSpaceKey: s.key });
+                        const ok = await persistQueue({ ...queue, workflowSpaceKey: s.key });
                         setWorkflowSaving(false);
-                        setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000);
+                        if (ok) flashSaved();
                       }}
                       className={cn(
                         'flex items-center gap-3 px-4 py-3 rounded-xl border-2 text-left transition-all',
@@ -1849,18 +1900,18 @@ export default function QueueSettingsPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => { persistQueue({ ...queue, statusIds: spaceStatuses.map(s => s.id) }); setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000); }}
+                    onClick={async () => { setStatusError(''); if (await persistQueue({ ...queue, statusIds: spaceStatuses.map(s => s.id) })) flashSaved(); }}
                     className="text-[12px] font-medium text-blue-600 hover:text-blue-800 px-3 py-1.5 rounded-lg border border-blue-200 hover:bg-blue-50 transition-colors"
                   >Select All</button>
-                  <button
-                    onClick={() => { persistQueue({ ...queue, statusIds: [] }); setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000); }}
-                    className="text-[12px] font-medium text-gray-500 hover:text-gray-700 px-3 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-100 transition-colors"
-                  >Clear All</button>
+                  {/* "Clear All" removed: an empty statusIds is stored as "all
+                      statuses" (backend relies on that), so it silently did
+                      the opposite of what it said. */}
                 </div>
               </div>
               <p className="text-[12px] text-gray-500 px-6 pt-3 pb-1">
                 Check only the statuses that should be visible for this queue. Unchecked statuses won&apos;t appear in the ticket status dropdown.
               </p>
+              {statusError && <p role="alert" className="text-[12px] text-red-600 px-6 pb-1">{statusError}</p>}
               {spaceStatuses.length === 0 ? (
                 <div className="flex flex-col items-center py-10 text-center">
                   <p className="text-[13px] text-gray-400">No statuses found for this space.</p>
@@ -1874,11 +1925,13 @@ export default function QueueSettingsPage() {
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          onChange={() => {
+                          onChange={async () => {
                             const current = queue.statusIds?.length ? queue.statusIds : spaceStatuses.map(s => s.id);
                             const next = isChecked ? current.filter(id => id !== st.id) : [...current, st.id];
-                            persistQueue({ ...queue, statusIds: next });
-                            setSavedMsg('Saved!'); setTimeout(() => setSavedMsg(''), 2000);
+                            // [] means "all statuses" in storage, so unticking the last one must be blocked.
+                            if (next.length === 0) { setStatusError('A queue needs at least one status.'); return; }
+                            setStatusError('');
+                            if (await persistQueue({ ...queue, statusIds: next })) flashSaved();
                           }}
                           className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                         />

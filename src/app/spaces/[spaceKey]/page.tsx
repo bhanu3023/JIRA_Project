@@ -90,8 +90,10 @@ function InlineDropdown({ children, onClose, anchorRect, triggerRef, width }: {
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
-    setTimeout(() => document.addEventListener('mousedown', handler), 0);
-    return () => document.removeEventListener('mousedown', handler);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const t = setTimeout(() => document.addEventListener('mousedown', handler), 0);
+    document.addEventListener('keydown', onKey);
+    return () => { clearTimeout(t); document.removeEventListener('mousedown', handler); document.removeEventListener('keydown', onKey); };
   }, [onClose]);
 
   if (!pos) return null;
@@ -219,12 +221,33 @@ function SpaceDetailContent() {
     // above has applied whatever was actually in the URL, and blow away a
     // qf/qs param that was just about to be read.
     if (!hydratedFiltersFromUrlRef.current) return;
-    const qp = new URLSearchParams(searchParams?.toString() || '');
-    if (Object.keys(filters).length) qp.set('qf', encodeURIComponent(JSON.stringify(filters))); else qp.delete('qf');
-    if (search.trim()) qp.set('qs', search.trim()); else qp.delete('qs');
-    router.replace(`?${qp.toString()}`, { scroll: false });
+    // Debounced, and built from the URL as it is at write time (not this
+    // render's searchParams) so it never clobbers a queue switch made in
+    // the meantime; skipped entirely when qf/qs wouldn't change.
+    const t = setTimeout(() => {
+      const qp = new URLSearchParams(window.location.search);
+      if ((qp.get('queue') || 'queues') !== queueFilter) return;
+      const nextQf = Object.keys(filters).length ? encodeURIComponent(JSON.stringify(filters)) : null;
+      const nextQs = search.trim() || null;
+      if (qp.get('qf') === nextQf && qp.get('qs') === nextQs) return;
+      if (nextQf) qp.set('qf', nextQf); else qp.delete('qf');
+      if (nextQs) qp.set('qs', nextQs); else qp.delete('qs');
+      router.replace(`?${qp.toString()}`, { scroll: false });
+    }, 400);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, search]);
+  // Switching queue/department starts with a clean slate -- filters picked
+  // for one queue (e.g. a status only it has) silently hid tickets in the
+  // next. Skipped on first mount so ?qf/?qs restore above still works.
+  const prevQueueKeyRef = useRef(`${queueFilter}|${deptParam}`);
+  useEffect(() => {
+    const key = `${queueFilter}|${deptParam}`;
+    if (prevQueueKeyRef.current === key) return;
+    prevQueueKeyRef.current = key;
+    setFilters({});
+    setSearch('');
+  }, [queueFilter, deptParam]);
   const [closedIssues, setClosedIssues] = useState<any[]>([]);
   const [closedIssuesPage, setClosedIssuesPage] = useState(1);
   const [closedIssuesHasMore, setClosedIssuesHasMore] = useState(false);
@@ -445,6 +468,13 @@ function SpaceDetailContent() {
   const [openDropdown, setOpenDropdown] = useState<{ key: string; field: 'status' | 'priority' | 'assignee'; rect: DOMRect } | null>(null);
   const [inlineAssigneeSearch, setInlineAssigneeSearch] = useState('');
   const [openFilter, setOpenFilter] = useState<string | null>(null);
+  // Escape closes any open filter panel / row dropdown.
+  useEffect(() => {
+    if (!openFilter && !openDropdown) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpenFilter(null); setOpenDropdown(null); } };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [openFilter, openDropdown]);
   const [filterCategory, setFilterCategory] = useState<string>('type');
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
   const [filterCatSearch, setFilterCatSearch] = useState<string>('');
@@ -1046,6 +1076,12 @@ function SpaceDetailContent() {
     }
   }, [currentSpace?.key, user?.id]);
 
+  // Inline (dismissible) error bar shown above the ticket list, replacing
+  // the old blocking window.alert for row-level update failures.
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkDeleteResult, setBulkDeleteResult] = useState<string | null>(null);
+
   // displayPatch covers relational fields (assignee, status) whose visible name lives
   // on a different key than the raw id being saved (issue.assignee vs assigneeId).
   const handleInlineUpdate = useCallback(async (issueKey: string, field: string, value: any, displayPatch?: Record<string, any>) => {
@@ -1076,7 +1112,7 @@ function SpaceDetailContent() {
       // "resolving from this list doesn't work" rather than the real,
       // specific reason. api.request already throws the server's own
       // message (see its `throw new Error(data.error ...)`), so surface it.
-      alert(err?.message || 'Failed to update the ticket.');
+      setInlineError(err?.message || 'Failed to update the ticket.');
     }
     finally { setUpdating(null); }
   }, [clearIssuesCache, bumpIssuesVersion]);
@@ -1107,7 +1143,7 @@ function SpaceDetailContent() {
       useStore.setState({ issues: prevIssues });
       // Same silent-revert gap as handleInlineUpdate above, for the
       // queue-scoped (qst_...) status path -- surface the real reason.
-      alert(err?.message || 'Failed to update the ticket.');
+      setInlineError(err?.message || 'Failed to update the ticket.');
     }
     finally { setUpdating(null); }
   }, [clearIssuesCache, bumpIssuesVersion]);
@@ -1121,7 +1157,7 @@ function SpaceDetailContent() {
       await api.updateIssue(issueKey, { recall: true } as any);
     } catch (e) {
       console.error('Recall failed', e);
-      alert('Failed to recall ticket');
+      setInlineError('Failed to recall ticket');
       useStore.setState({ issues: prevIssues });
       return;
     }
@@ -1235,13 +1271,19 @@ function SpaceDetailContent() {
 
   const handleBulkDelete = async () => {
     const keys = issues.filter(i => selectedRows.has(i.id)).map(i => i.key);
-    if (keys.length === 0) return;
+    if (keys.length === 0 || bulkDeleteProgress) return;
     if (!confirm(`Delete ${keys.length} issue${keys.length > 1 ? 's' : ''}? This cannot be undone.`)) return;
-    for (const key of keys) {
+    setBulkDeleteResult(null);
+    let failed = 0;
+    setBulkDeleteProgress({ done: 0, total: keys.length });
+    for (let n = 0; n < keys.length; n++) {
       try {
-        await api.deleteIssue(key);
-      } catch { /* ignore individual errors */ }
+        await api.deleteIssue(keys[n]);
+      } catch { failed++; }
+      setBulkDeleteProgress({ done: n + 1, total: keys.length });
     }
+    setBulkDeleteProgress(null);
+    setBulkDeleteResult(`${keys.length - failed} deleted${failed ? `, ${failed} failed` : ''}`);
     setSelectedRows(new Set());
     // Re-run the main load effect's own (correctly dept/filter-scoped) params instead
     // of rebuilding a partial copy here — this reload used to drop the dept/queue
@@ -1735,7 +1777,7 @@ function SpaceDetailContent() {
                     </div>
                     <div>
                       <p className="text-[14.5px] font-semibold text-gray-800 group-hover:text-blue-700 transition-colors">{q.name}</p>
-                      <p className="text-[11.5px] text-gray-400 mt-0.5">Custom department queue</p>
+                      <p className="text-[11.5px] text-gray-400 mt-0.5">Department queue</p>
                     </div>
                     <div className="flex items-center gap-1.5 pt-2 mt-auto border-t border-gray-100 text-[11.5px] text-gray-500">
                       <Users size={12} className="text-gray-400" />
@@ -3159,7 +3201,7 @@ function SpaceDetailContent() {
                 className="grid px-4 py-3 border-b border-gray-100 hover:bg-blue-50 transition-colors cursor-pointer items-center"
                 style={{ gridTemplateColumns: '110px minmax(200px,1fr) 140px 140px 110px 110px' }}>
                 <span className="text-[12px] font-semibold text-blue-600 font-mono">{issue.cfKey ?? issue.key}</span>
-                <span className="text-[12.5px] text-gray-800 truncate">{issue.title || issue.summary}</span>
+                <span className="text-[12.5px] text-gray-800 truncate" title={issue.title || issue.summary}>{issue.title || issue.summary}</span>
                 <span className="flex items-center gap-1.5">
                   {issue.status_name && (() => {
                     const sc = resolveStatusColor({ name: issue.status_name, color: issue.status_color, category: issue.status_category });
@@ -3204,17 +3246,32 @@ function SpaceDetailContent() {
           <span className="text-sm font-medium text-blue-700">{activeCount} selected</span>
           <button
             onClick={handleBulkDelete}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition-colors">
+            disabled={!!bulkDeleteProgress}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed">
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>
-            Delete
+            {bulkDeleteProgress ? `Deleting ${bulkDeleteProgress.done}/${bulkDeleteProgress.total}…` : 'Delete'}
           </button>
           <button
             onClick={() => setSelectedRows(new Set())}
-            className="text-xs text-blue-600 hover:text-blue-800 underline">
+            disabled={!!bulkDeleteProgress}
+            className="text-xs text-blue-600 hover:text-blue-800 underline disabled:opacity-50">
             Clear selection
           </button>
         </div>
       ) : null; })()}
+      {bulkDeleteResult && (
+        <div className="flex items-center gap-3 px-4 py-2 bg-blue-50 border-b border-blue-200 text-sm text-blue-700">
+          <span>{bulkDeleteResult}</span>
+          <button onClick={() => setBulkDeleteResult(null)} aria-label="Dismiss" className="ml-auto text-blue-500 hover:text-blue-700"><X size={14} /></button>
+        </div>
+      )}
+      {inlineError && (
+        <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-red-50 border-b border-red-200 text-sm text-red-700">
+          <AlertCircle size={14} className="flex-shrink-0" />
+          <span>{inlineError}</span>
+          <button onClick={() => setInlineError(null)} aria-label="Dismiss" className="ml-auto text-red-500 hover:text-red-700"><X size={14} /></button>
+        </div>
+      )}
 
       {/* ── Table ── */}
       <div className="flex-1 overflow-auto bg-[#F4F5F7]">
@@ -3226,8 +3283,8 @@ function SpaceDetailContent() {
           {queueFilter !== 'sent-watching' && (
             <div className="grid items-center px-4 py-2 bg-[#FAFBFC] border-b border-[#DFE1E6] sticky top-0 z-10"
               style={{ gridTemplateColumns: gridCols }}>
-              <div className="flex items-center justify-center" onClick={isAdmin ? toggleAll : undefined}>
-                {isAdmin && (() => {
+              <div className="flex items-center justify-center" onClick={(isAdmin || isEffectiveDeptQueueAdmin) ? toggleAll : undefined}>
+                {(isAdmin || isEffectiveDeptQueueAdmin) && (() => {
                   const allChecked = selectedRows.size === issues.length && issues.length > 0;
                   return (
                     <div className={`w-4 h-4 rounded border-2 flex items-center justify-center cursor-pointer transition-colors
@@ -3653,8 +3710,8 @@ function SpaceDetailContent() {
                   onClick={() => { window.open(`/issues/${issue.cfKey ?? issue.key}${deptParam ? `?viewDept=${encodeURIComponent(deptParam)}` : ''}`, '_blank'); }}>
 
                   {/* Checkbox (admin only) */}
-                  <div className="flex items-center justify-center" onClick={isAdmin ? (e => toggleRow(e, issue.id)) : undefined}>
-                    {isAdmin && (
+                  <div className="flex items-center justify-center" onClick={(isAdmin || isEffectiveDeptQueueAdmin) ? (e => toggleRow(e, issue.id)) : undefined}>
+                    {(isAdmin || isEffectiveDeptQueueAdmin) && (
                       <div className={`w-4 h-4 rounded border-2 flex items-center justify-center cursor-pointer transition-colors flex-shrink-0
                         ${isSelected ? 'bg-blue-600 border-blue-600' : 'bg-white border-gray-400 group-hover:border-blue-400'}`}>
                         {isSelected && <svg width="9" height="9" viewBox="0 0 10 10" fill="none"><path d="M1.5 5l2.5 2.5 5-5" stroke="white" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
@@ -3664,9 +3721,12 @@ function SpaceDetailContent() {
                   {/* Type */}
                   <div className="px-1 flex items-center"><IssueTypeIcon type={issue.type || 'task'} size={14} /></div>
                   {/* Key */}
-                  <div className="px-2"><span className="text-[12px] text-blue-600 font-semibold font-mono hover:underline">{issue.cfKey ?? issue.key}</span></div>
+                  {/* Key + summary are real links so keyboard, middle-click and
+                      "copy link" work; stopPropagation avoids the row's own
+                      window.open firing a second tab. */}
+                  <div className="px-2"><Link href={`/issues/${(issue as any).cfKey ?? issue.key}${deptParam ? `?viewDept=${encodeURIComponent(deptParam)}` : ''}`} target="_blank" rel="noopener" onClick={e => e.stopPropagation()} className="text-[12px] text-blue-600 font-semibold font-mono hover:underline">{(issue as any).cfKey ?? issue.key}</Link></div>
                   {/* Summary */}
-                  <div className="px-2 min-w-0"><span className="text-[13px] text-gray-800 line-clamp-1 group-hover:text-blue-600 transition-colors">{issue.summary}</span></div>
+                  <div className="px-2 min-w-0"><Link href={`/issues/${(issue as any).cfKey ?? issue.key}${deptParam ? `?viewDept=${encodeURIComponent(deptParam)}` : ''}`} target="_blank" rel="noopener" onClick={e => e.stopPropagation()} title={issue.summary} className="text-[13px] text-gray-800 line-clamp-1 group-hover:text-blue-600 transition-colors">{issue.summary}</Link></div>
 
                   {/* Render columns in orderedVisibleCols order so header and cells always align */}
                   {orderedVisibleCols.map(colDef => {
@@ -3917,7 +3977,7 @@ function SpaceDetailContent() {
                     if (id === 'sprint') return <div key={id} className="px-2">{(issue as any).sprintName ? <span className="text-[11px] text-gray-600 bg-indigo-50 border border-indigo-100 rounded px-1.5 py-0.5 truncate max-w-[100px] inline-block">{(issue as any).sprintName}</span> : <span className="text-[11px] text-gray-300">—</span>}</div>;
                     if (id === 'created') return <div key={id} className="px-2 text-[11px] text-gray-500 whitespace-nowrap">{formatJiraDateTime(issue.createdAt)}</div>;
                     if (id === 'updated') return <div key={id} className="px-2 text-[11px] text-gray-500 whitespace-nowrap">{formatJiraDateTime(issue.updatedAt)}</div>;
-                    if (id === 'dueDate') return <div key={id} className="px-2 text-[11px] whitespace-nowrap">{issue.dueDate ? <span className={`font-medium ${new Date(issue.dueDate) < new Date() ? 'text-red-500' : 'text-gray-500'}`}>{new Date(issue.dueDate).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span> : <span className="text-gray-300">—</span>}</div>;
+                    if (id === 'dueDate') return <div key={id} className="px-2 text-[11px] whitespace-nowrap">{issue.dueDate ? <span className={`font-medium ${new Date(issue.dueDate) < new Date() ? 'text-red-500' : 'text-gray-500'}`}>{formatJiraDateTime(issue.dueDate).split(' ')[0]}</span> : <span className="text-gray-300">—</span>}</div>;
                     if (id === 'breached') return <div key={id} className="px-2">{(issue as any).sla_breached ? <span className="text-[11px] font-medium text-red-600 bg-red-50 border border-red-100 rounded px-1.5 py-0.5">Yes</span> : <span className="text-[11px] font-medium text-emerald-600 bg-emerald-50 border border-emerald-100 rounded px-1.5 py-0.5">No</span>}</div>;
                     if (id === 'labels') return <div key={id} className="px-2 flex flex-wrap gap-1">{(issue.labels||[]).length > 0 ? ((issue.labels as unknown) as string[]).slice(0,2).map((l:string) => <span key={l} className="text-[10px] bg-blue-50 text-blue-600 border border-blue-100 rounded px-1.5 py-0.5">{l}</span>) : <span className="text-[11px] text-gray-300">—</span>}</div>;
                     if (id === 'storyPoints') return <div key={id} className="px-2">{issue.storyPoints ? <span className="text-[11.5px] font-semibold text-gray-600 bg-gray-100 rounded px-1.5 py-0.5">{issue.storyPoints}</span> : <span className="text-[11px] text-gray-300">—</span>}</div>;
@@ -3927,8 +3987,8 @@ function SpaceDetailContent() {
                     if (id === 'customerName') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate">{(issue as any).customerName || <span className="text-gray-300">—</span>}</div>;
                     if (id === 'clientName') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate">{(issue as any).manageClientName || (issue as any).clientName || <span className="text-gray-300">—</span>}</div>;
                     if (id === 'projectManager') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate">{(issue as any).projectManager || <span className="text-gray-300">—</span>}</div>;
-                    if (id === 'rootCause') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate max-w-[150px]">{(issue as any).rootCause || <span className="text-gray-300">—</span>}</div>;
-                    if (id === 'fixDescription') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate max-w-[150px]">{(issue as any).fixDescription || <span className="text-gray-300">—</span>}</div>;
+                    if (id === 'rootCause') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate max-w-[150px]" title={(issue as any).rootCause || undefined}>{(issue as any).rootCause || <span className="text-gray-300">—</span>}</div>;
+                    if (id === 'fixDescription') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate max-w-[150px]" title={(issue as any).fixDescription || undefined}>{(issue as any).fixDescription || <span className="text-gray-300">—</span>}</div>;
                     if (id === 'environment') return <div key={id} className="px-2 text-[11px] text-gray-600 truncate">{(issue as any).environment || <span className="text-gray-300">—</span>}</div>;
                     if (id === 'resolvedAt') return <div key={id} className="px-2 text-[11px] text-gray-500 whitespace-nowrap">{(issue as any).resolvedAt ? formatJiraDateTime((issue as any).resolvedAt) : <span className="text-gray-300">—</span>}</div>;
                     if (id === 'department') return <div key={id} className="px-2">{(issue as any).current_department ? <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">{(issue as any).current_department}</span> : <span className="text-gray-300 text-[11px]">—</span>}</div>;
@@ -3942,8 +4002,17 @@ function SpaceDetailContent() {
             {filteredIssues.length === 0 && !isFetching && !isQueuesLoading && (
               <div className="bg-white py-16 text-center">
                 <CheckCircle2 size={28} className="text-gray-200 mx-auto mb-3" />
-                <p className="text-[13px] text-gray-500 font-medium">No issues found</p>
-                <button onClick={() => setShowCreate(true)} className="text-[12px] text-blue-600 hover:underline mt-1">Create your first issue</button>
+                {(Object.keys(filters).length > 0 || search.trim()) ? (
+                  <>
+                    <p className="text-[13px] text-gray-500 font-medium">No tickets match your filters</p>
+                    <button onClick={clearAllFilters} className="text-[12px] text-blue-600 hover:underline mt-1">Clear filters</button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[13px] text-gray-500 font-medium">No issues found</p>
+                    <button onClick={() => setShowCreate(true)} className="text-[12px] text-blue-600 hover:underline mt-1">Create your first issue</button>
+                  </>
+                )}
               </div>
             )}
 
@@ -3996,7 +4065,7 @@ function SpaceDetailContent() {
       ) && (
         <div className="px-6 py-2.5 bg-white border-t border-gray-200 flex-shrink-0">
           <span className="text-[12px] text-gray-400">
-            Showing <strong>{filteredIssues.length}</strong> {filters.status ? `"${filters.status}" issues` : 'open issues'}
+            Showing <strong>{filteredIssues.length}</strong> {filters.status ? `"${filters.status}" issues` : (queueFilter === 'dept_all' || queueFilter === 'all-open') ? 'tickets' : 'open issues'}
           </span>
         </div>
       )}
