@@ -355,8 +355,11 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // Related KB articles, fetched alongside the similar-ticket check so the
   // reporter can read an existing article before raising the ticket.
   const [similarKb, setSimilarKb] = useState<Array<{ id: string; title: string; excerpt: string; authorName: string | null; matchPercent: number }>>([]);
+  // The AI queue doesn't want related-ticket or KB/case-study suggestions
+  // while creating a ticket, per explicit request.
+  const isAiQueue = form.department.trim().toLowerCase() === 'ai';
   useEffect(() => {
-    if (!selectedSpaceKey || form.summary.trim().length < 8) { setSimilarIssues([]); setSimilarKb([]); setSimilarSearched(false); return; }
+    if (!selectedSpaceKey || isAiQueue || form.summary.trim().length < 8) { setSimilarIssues([]); setSimilarKb([]); setSimilarSearched(false); return; }
     let cancelled = false;
     setSimilarLoading(true);
     const timer = setTimeout(() => {
@@ -370,7 +373,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
       ]).finally(() => { if (!cancelled) { setSimilarLoading(false); setSimilarSearched(true); } });
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [selectedSpaceKey, form.summary, form.description]);
+  }, [selectedSpaceKey, isAiQueue, form.summary, form.description]);
 
   const [summaryError, setSummaryError] = useState(false);
   const [queueError, setQueueError]                 = useState(false);
