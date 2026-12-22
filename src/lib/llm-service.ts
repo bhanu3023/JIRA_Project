@@ -180,3 +180,102 @@ export async function draftRootCauseAndFixDescription(ctx: TicketDraftContext): 
     return null;
   }
 }
+
+// ── Leave-mail classification (worklog digest) ──────────────────────────────
+// Used by getLeavesForDigest in jira-pg-api.ts. Only the hosted providers
+// (OpenAI / Anthropic) are used: working out dates like "tomorrow" or
+// "24th-26th" needs a capable model, and the digest must not wait minutes
+// on local CPU inference. With no key set this returns null and the caller
+// uses its own rule (the mail's received date is the leave day).
+
+export interface LeaveMailInput {
+  id: string;
+  from: string;
+  receivedAtIst: string; // "YYYY-MM-DD HH:mm (Weekday)" in IST
+  subject: string;
+  preview: string;
+}
+
+export interface LeaveMailVerdict {
+  id: string;
+  isLeave: boolean;
+  dates: string[]; // YYYY-MM-DD, IST
+  halfDay: boolean;
+}
+
+function buildLeavePrompt(mails: LeaveMailInput[]): string {
+  const list = mails.map((m) => JSON.stringify({
+    id: m.id, from: m.from, received: m.receivedAtIst,
+    subject: truncate(m.subject, 200), body: truncate(m.preview, 600),
+  })).join('\n');
+  return `Each line below is an email an employee sent to their manager. Decide for each whether the sender is telling us THEY are on leave (absent from work: leave, sick, day off, personal work, out of office) and on which calendar dates (India time).
+
+Rules:
+- Resolve relative words ("today", "tomorrow", "Monday", "this Friday") against the email's received date.
+- If no date is mentioned, the leave day is the received date.
+- A date range means every day in the range.
+- isLeave is false for: someone else's leave, "back from leave", leave policy/holiday-list mails, approvals of other people's leave, work-from-home, or anything that is not the sender being absent.
+- halfDay is true only when the mail says half day / first half / second half / leaving early for part of the day.
+
+Emails:
+${list}
+
+Respond with ONLY a JSON array, no other text, one object per email in this exact shape:
+[{"id": "...", "isLeave": true, "dates": ["YYYY-MM-DD"], "halfDay": false}]`;
+}
+
+function parseLeaveResponse(text: string): LeaveMailVerdict[] | null {
+  const jsonText = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  try {
+    const parsed = JSON.parse(jsonText);
+    if (!Array.isArray(parsed)) return null;
+    return parsed
+      .filter((v: any) => v && typeof v.id === 'string')
+      .map((v: any) => ({
+        id: v.id,
+        isLeave: v.isLeave === true,
+        dates: Array.isArray(v.dates) ? v.dates.filter((d: any) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
+        halfDay: v.halfDay === true,
+      }));
+  } catch {
+    return null;
+  }
+}
+
+/** Returns a verdict per mail, or null when no hosted key is set or the call fails. */
+export async function classifyLeaveMails(mails: LeaveMailInput[]): Promise<LeaveMailVerdict[] | null> {
+  if (!mails.length) return [];
+  if (!OPENAI_API_KEY && !ANTHROPIC_API_KEY) return null;
+  const prompt = buildLeavePrompt(mails);
+  const maxTokens = Math.min(4000, 200 + mails.length * 60);
+  try {
+    let text = '';
+    if (OPENAI_API_KEY) {
+      const res = await fetch(OPENAI_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_API_KEY}` },
+        body: JSON.stringify({ model: OPENAI_MODEL, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (!res.ok) { console.error(`[LLM] OpenAI API ${res.status} (leave mails):`, await res.text().catch(() => '')); return null; }
+      const data: any = await res.json();
+      text = data?.choices?.[0]?.message?.content || '';
+    } else {
+      const res = await fetch(ANTHROPIC_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: ANTHROPIC_MODEL, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (!res.ok) { console.error(`[LLM] Anthropic API ${res.status} (leave mails):`, await res.text().catch(() => '')); return null; }
+      const data: any = await res.json();
+      text = data?.content?.[0]?.text || '';
+    }
+    const verdicts = parseLeaveResponse(text);
+    if (!verdicts) console.error('[LLM] Leave-mail response was not valid JSON:', truncate(text, 300));
+    return verdicts;
+  } catch (e: any) {
+    console.error('[LLM] Leave-mail classification failed:', e?.message || e);
+    return null;
+  }
+}

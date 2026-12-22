@@ -2042,6 +2042,112 @@ async function getWorklogDigestList(key: string, fallback: string[], emptyMeansN
 const getWorklogDigestRecipients = () => getWorklogDigestList(WORKLOG_DIGEST_RECIPIENTS_KEY, WORKLOG_DIGEST_DEFAULT_RECIPIENTS);
 const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WORKLOG_DIGEST_DEFAULT_CC, true);
 
+// ── Leave detection for the digest ───────────────────────────────────────────
+// Employees email when they're on leave, in their own words. We read one
+// mailbox (app_settings 'worklog_leave_mailbox', default below) with the
+// tenant-wide Graph app-only token, keep mails from roster members that look
+// like leave mails, and work out who was on leave on the digest day:
+//  - with OPENAI_API_KEY / ANTHROPIC_API_KEY: the model reads each mail and
+//    gives the leave dates ("tomorrow", "24th-26th", half day, not-a-leave);
+//  - otherwise (or if that call fails): the mail's received date in IST is
+//    the leave day.
+// Any failure returns no leaves -- the digest is then sent as before.
+const WORKLOG_LEAVE_MAILBOX_KEY = 'worklog_leave_mailbox';
+const WORKLOG_LEAVE_DEFAULT_MAILBOX = 'bharath.tummaganti@cloudfuze.com';
+// How far back to look for mails announcing leave in advance.
+const WORKLOG_LEAVE_LOOKBACK_DAYS = 3;
+// Pre-filter: a mail must look like a leave mail before it's considered.
+const LEAVE_SUBJECT_RE = /\b(leave|sick|off today|day off|absent|not available|unavailable|unwell|ooo|out of office|half[\s-]?day|holiday|not feeling well|personal work)\b/i;
+// Stronger phrases, for the body text and for the no-AI rule.
+const LEAVE_STRONG_RE = /\b(on leave|taking (a )?leave|take (a )?leave|leave (for )?today|leave tomorrow|sick leave|casual leave|emergency leave|apply(ing)? (for )?leave|half[\s-]?day|first half|second half|day off|not feeling well|unwell|out of office|won'?t be available|will not be available|not be available today)\b/i;
+const HALF_DAY_RE = /\b(half[\s-]?day|first half|second half)\b/i;
+const REPLY_SUBJECT_RE = /^\s*(re|fw|fwd)\s*:/i;
+
+type DigestLeaveKind = 'leave' | 'half';
+type DigestLeave = { email: string; kind: DigestLeaveKind; subject: string; receivedAt: string };
+
+async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise<{ leaves: Map<string, DigestLeave>; mailbox: string; scanned: number; candidates: number; usedAi: boolean; error?: string }> {
+  const leaves = new Map<string, DigestLeave>();
+  const mailbox = (await getWorklogDigestList(WORKLOG_LEAVE_MAILBOX_KEY, [WORKLOG_LEAVE_DEFAULT_MAILBOX]))[0] || WORKLOG_LEAVE_DEFAULT_MAILBOX;
+  const result = { leaves, mailbox, scanned: 0, candidates: 0, usedAi: false } as { leaves: Map<string, DigestLeave>; mailbox: string; scanned: number; candidates: number; usedAi: boolean; error?: string };
+  try {
+    const { getGraphAppOnlyToken } = await import('@/lib/oauth-service');
+    const token = await getGraphAppOnlyToken();
+    if (!token) return { ...result, error: 'no Graph app-only token (check MICROSOFT_TENANT_ID / client secret)' };
+
+    const dayStart = new Date(`${date}T00:00:00+05:30`);
+    const from = new Date(dayStart.getTime() - WORKLOG_LEAVE_LOOKBACK_DAYS * 24 * 3600_000);
+    // Up to the end of the next day (a "was on leave yesterday" mail), never past now.
+    const to = new Date(Math.min(Date.now(), dayStart.getTime() + 48 * 3600_000));
+    const roster = new Set(rosterEmails.map((e) => e.toLowerCase()));
+
+    const params = new URLSearchParams({
+      $filter: `receivedDateTime ge ${from.toISOString()} and receivedDateTime lt ${to.toISOString()}`,
+      $select: 'id,from,subject,bodyPreview,receivedDateTime',
+      $top: '100',
+    });
+    let url: string | null = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages?${params}`;
+    const candidates: Array<{ id: string; email: string; subject: string; preview: string; receivedAt: Date }> = [];
+    for (let page = 0; url && page < 30; page++) {
+      const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) return { ...result, error: `Graph ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}` };
+      const data: any = await res.json();
+      for (const m of data.value || []) {
+        result.scanned++;
+        const email = String(m.from?.emailAddress?.address || '').toLowerCase();
+        if (!roster.has(email)) continue;
+        const subject = String(m.subject || '');
+        const preview = String(m.bodyPreview || '');
+        if (!LEAVE_SUBJECT_RE.test(subject) && !LEAVE_STRONG_RE.test(preview)) continue;
+        candidates.push({ id: m.id, email, subject, preview, receivedAt: new Date(m.receivedDateTime) });
+      }
+      url = data['@odata.nextLink'] || null;
+    }
+    result.candidates = candidates.length;
+    if (!candidates.length) return result;
+
+    const add = (c: (typeof candidates)[number], kind: DigestLeaveKind) => {
+      const cur = leaves.get(c.email);
+      if (cur && (cur.kind === 'leave' || kind === 'half')) return; // full leave wins over half day
+      leaves.set(c.email, { email: c.email, kind, subject: c.subject, receivedAt: c.receivedAt.toISOString() });
+    };
+
+    const { classifyLeaveMails } = await import('@/lib/llm-service');
+    const istLabel = (d: Date) => {
+      const ist = new Date(d.getTime() + IST_OFFSET_MS);
+      const wd = ist.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+      return `${ist.toISOString().slice(0, 10)} ${ist.toISOString().slice(11, 16)} (${wd})`;
+    };
+    const verdicts = await classifyLeaveMails(candidates.map((c) => ({
+      id: c.id, from: c.email, receivedAtIst: istLabel(c.receivedAt), subject: c.subject, preview: c.preview,
+    })));
+
+    if (verdicts) {
+      result.usedAi = true;
+      const byId = new Map(candidates.map((c) => [c.id, c]));
+      for (const v of verdicts) {
+        const c = byId.get(v.id);
+        if (c && v.isLeave && v.dates.includes(date)) add(c, v.halfDay ? 'half' : 'leave');
+      }
+    } else {
+      // Timestamp rule: a leave mail received on the digest day (IST) means
+      // leave that day. Replies/forwards only count with a strong phrase in
+      // the body (so a manager's "Re: Leave today -- ok" isn't their leave).
+      for (const c of candidates) {
+        if (istDateString(c.receivedAt) !== date) continue;
+        const strong = LEAVE_STRONG_RE.test(c.subject) || LEAVE_STRONG_RE.test(c.preview);
+        if (REPLY_SUBJECT_RE.test(c.subject) ? !strong : !(strong || LEAVE_SUBJECT_RE.test(c.subject))) continue;
+        add(c, HALF_DAY_RE.test(`${c.subject} ${c.preview}`) ? 'half' : 'leave');
+      }
+    }
+    return result;
+  } catch (e: any) {
+    console.error('[WorklogDigest] Leave lookup failed:', e?.message || e);
+    leaves.clear();
+    return { ...result, error: e?.message || String(e) };
+  }
+}
+
 /** Builds and sends the digest for one IST day ("YYYY-MM-DD", default
  *  yesterday). opts.scheduled: only send if it's past the send hour and
  *  not already sent today -- claimed atomically, so a restart or a second
@@ -2049,7 +2155,7 @@ const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WOR
 // Sends one email per team (ENT, SMB), each with a summary table and the
 // team's task worklog details. opts.type: 'ent' or 'smb' for just that
 // team's email; 'both' (default, and what the daily schedule sends).
-async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'ent' | 'smb' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; cc?: string[]; sentByTeam?: Record<string, boolean | null>; taskEntries?: number; taskMinutes?: number }> {
+async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?: string[]; type?: 'ent' | 'smb' | 'both' } = {}): Promise<{ sent: boolean; reason?: string; date: string; recipients: string[]; entries: number; totalMinutes: number; noUserAccount?: string[]; cc?: string[]; sentByTeam?: Record<string, boolean | null>; taskEntries?: number; taskMinutes?: number; leaves?: DigestLeave[]; leaveLookup?: { mailbox: string; scanned: number; candidates: number; usedAi: boolean; error?: string } }> {
   const now = new Date();
   const todayIst = istDateString(now);
   const date = opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)
@@ -2081,7 +2187,8 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   // toward the day the shift started.
   const ticketStart = new Date(`${date}T${String(WORKLOG_DIGEST_TICKET_START_HOUR_IST).padStart(2, '0')}:00:00+05:30`);
   const ticketEnd = new Date(start.getTime() + (24 + WORKLOG_DIGEST_TICKET_END_HOUR_IST) * 3600_000);
-  const [ticketRows, activityRows] = await Promise.all([
+  const rosterEmails = WORKLOG_DIGEST_TEAMS.flatMap((t) => t.groups.flatMap((g) => g.members.map((m) => m.email)));
+  const [ticketRows, activityRows, leaveLookup] = await Promise.all([
     pool.query(
       `SELECT wl."authorId", wl."authorName", wl."authorEmail", wl."timeSpentMinutes", wl.description, wl.department,
               iss.key AS "issueKey", iss.summary AS "issueSummary"
@@ -2097,12 +2204,14 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
        ORDER BY "authorName", "workDate"`,
       [start, end]
     ).catch(() => ({ rows: [] as any[] })),
+    getLeavesForDigest(date, rosterEmails),
   ]);
+  const leaves = leaveLookup.leaves;
+  if (leaveLookup.error) console.error(`[WorklogDigest] ${date} — leave lookup in ${leaveLookup.mailbox} failed, sending without it: ${leaveLookup.error}`);
 
   // Match each worklog to a roster member: by the author's user account
   // email first, then the email stored on the entry, then by name (for a
   // roster email that has no user account).
-  const rosterEmails = WORKLOG_DIGEST_TEAMS.flatMap((t) => t.groups.flatMap((g) => g.members.map((m) => m.email)));
   const userRows = await pool.query(
     `SELECT id, LOWER(email) AS email, "firstName", "lastName" FROM users WHERE LOWER(email) = ANY($1)`,
     [rosterEmails]
@@ -2151,6 +2260,10 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   const th = 'padding:7px 10px;border:1px solid #DFE1E6;font-size:12px;text-align:left;background:#F4F5F7;color:#42526E';
   const num = 'text-align:right;white-space:nowrap';
   const missing = ';background:#FFF4F4;color:#AE2A19';
+  // People on leave: a neutral blue instead of the red "missing" style.
+  const onLeaveStyle = ';background:#EEF3FC;color:#2C4C8C';
+  const leaveLabel = (k: DigestLeaveKind) => (k === 'half' ? 'Half-day leave' : 'Leave');
+  const leaveTag = (k: DigestLeaveKind) => ` <span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;background:#EEF3FC;color:#2C4C8C">${leaveLabel(k)}</span>`;
   const totalCell = `${td};${num};font-weight:700;background:#F4F5F7`;
   const timeCell = (m: number) => (m ? fmtMinutes(m) : '—');
   const roleRow = (role: string, cols: number) => `<tr><td colspan="${cols}" style="${td};background:#EAF2FF;font-weight:600;color:#0747A6">${escHtml(role)}</td></tr>`;
@@ -2159,7 +2272,7 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
   // 2. Task worklog details (each task with its notes and time).
   let entries = 0, totalMinutes = 0, taskEntries = 0, taskMinutes = 0;
   const teamEmails = WORKLOG_DIGEST_TEAMS.map((team) => {
-    let tTicket = 0, tTask = 0, logged = 0, taskLogged = 0, count = 0;
+    let tTicket = 0, tTask = 0, logged = 0, taskLogged = 0, count = 0, onLeave = 0;
     const text: string[] = [`${team.name} worklog — ${dayLabel}`, '', '1. Summary'];
     const summaryBody = team.groups.map((g) => roleRow(g.role, 5) + g.members.map((m) => {
       const t = byEmail.get(m.email) || { ticketMin: 0, activityMin: 0, entries: 0 };
@@ -2167,10 +2280,23 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
       tTicket += t.ticketMin; tTask += t.activityMin; count++;
       if (total) logged++;
       entries += t.entries;
-      text.push(`  ${m.name} (${g.role}): ${total ? `${fmtMinutes(total)} (tickets ${fmtMinutes(t.ticketMin)}, tasks ${fmtMinutes(t.activityMin)})` : 'not logged'}`);
+      const leave = leaves.get(m.email);
+      if (leave && !total) {
+        onLeave++;
+        const label = leaveLabel(leave.kind);
+        text.push(`  ${m.name} (${g.role}): ${label.toLowerCase()}`);
+        return `<tr>
+        <td style="${td}${onLeaveStyle}">${escHtml(m.name)}</td>
+        <td style="${td}${onLeaveStyle}">${escHtml(g.role)}</td>
+        <td style="${td};${num}${onLeaveStyle}">${label}</td>
+        <td style="${td};${num}${onLeaveStyle}">${label}</td>
+        <td style="${td};${num};font-weight:600${onLeaveStyle}">${label}</td>
+      </tr>`;
+      }
+      text.push(`  ${m.name} (${g.role}): ${total ? `${fmtMinutes(total)} (tickets ${fmtMinutes(t.ticketMin)}, tasks ${fmtMinutes(t.activityMin)})${leave ? `, ${leaveLabel(leave.kind).toLowerCase()}` : ''}` : 'not logged'}`);
       const ms = total ? '' : missing;
       return `<tr>
-        <td style="${td}${ms}">${escHtml(m.name)}</td>
+        <td style="${td}${ms}">${escHtml(m.name)}${leave ? leaveTag(leave.kind) : ''}</td>
         <td style="${td}${ms}">${escHtml(g.role)}</td>
         <td style="${td};${num}${ms}">${timeCell(t.ticketMin)}</td>
         <td style="${td};${num}${ms}">${timeCell(t.activityMin)}</td>
@@ -2183,6 +2309,12 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
     text.push('', '2. Task worklog details');
     const taskBody = team.groups.map((g) => roleRow(g.role, 4) + g.members.map((m) => {
       const tasks = tasksByEmail.get(m.email) || [];
+      const leave = leaves.get(m.email);
+      if (!tasks.length && leave) {
+        const label = leave.kind === 'half' ? 'Half-day leave' : 'On leave';
+        text.push(`  ${m.name}: ${label.toLowerCase()}`);
+        return `<tr><td style="${td}${onLeaveStyle}">${escHtml(m.name)}</td><td colspan="2" style="${td}${onLeaveStyle}">${label}</td><td style="${td};${num};font-weight:600${onLeaveStyle}">${leaveLabel(leave.kind)}</td></tr>`;
+      }
       if (!tasks.length) {
         text.push(`  ${m.name}: no task worklog`);
         return `<tr><td style="${td}${missing}">${escHtml(m.name)}</td><td colspan="2" style="${td}${missing}">No task worklog</td><td style="${td};${num};font-weight:600${missing}">—</td></tr>`;
@@ -2201,11 +2333,11 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
           <td style="${td};${num};font-weight:700;background:#FAFBFC">${fmtMinutes(total)}</td>
         </tr>`;
     }).join('')).join('');
-    text.push('', `${team.name} total: ${fmtMinutes(tTotal)} (${logged}/${count} logged)`);
+    text.push('', `${team.name} total: ${fmtMinutes(tTotal)} (${logged}/${count} logged${onLeave ? `, ${onLeave} on leave` : ''})`);
 
     const html = `<div style="font-family:Arial,sans-serif;max-width:800px;color:#172B4D">
     <h2 style="margin:0 0 4px">${escHtml(team.name)} worklog — ${escHtml(dayLabel)}</h2>
-    <p style="color:#5E6C84;font-size:13px;margin:0">${logged} of ${count} people logged time · ${fmtMinutes(tTotal)} in total (${fmtMinutes(tTicket)} on tickets, ${fmtMinutes(tTask)} on tasks).</p>
+    <p style="color:#5E6C84;font-size:13px;margin:0">${logged} of ${count} people logged time${onLeave ? ` · ${onLeave} on leave` : ''} · ${fmtMinutes(tTotal)} in total (${fmtMinutes(tTicket)} on tickets, ${fmtMinutes(tTask)} on tasks).</p>
 
     <h3 style="margin:24px 0 4px;font-size:16px">1. Summary</h3>
     <p style="color:#5E6C84;font-size:12px;margin:0 0 8px">Ticket worklog: time logged on tickets from ${escHtml(ticketWindowLabel)}. Task worklog: time logged for work outside tickets on ${escHtml(dayLabel)}.</p>
@@ -2238,7 +2370,8 @@ async function runWorklogDigest(opts: { date?: string; scheduled?: boolean; to?:
       return false;
     });
   }
-  const extra = { cc, sentByTeam, taskEntries, taskMinutes };
+  const { leaves: _leaveMap, ...leaveInfo } = leaveLookup;
+  const extra = { cc, sentByTeam, taskEntries, taskMinutes, leaves: Array.from(leaves.values()), leaveLookup: leaveInfo };
   // Counts as sent if anything went out; only a total failure retries.
   const sent = Object.values(sentByTeam).some((v) => v === true);
   if (Object.values(sentByTeam).some((v) => v === false)) {
@@ -20717,8 +20850,26 @@ async function _handleJiraPgApi(
       );
       if ('recipients' in body) await save(WORKLOG_DIGEST_RECIPIENTS_KEY, parse(body.recipients));
       if ('cc' in body) await save(WORKLOG_DIGEST_CC_KEY, parse(body.cc));
+      // leaveMailbox: the mailbox read for leave mails (one address).
+      if ('leaveMailbox' in body) await save(WORKLOG_LEAVE_MAILBOX_KEY, parse(body.leaveMailbox).slice(0, 1));
     }
-    return json({ recipients: await getWorklogDigestRecipients(), cc: await getWorklogDigestCc() });
+    const leaveMailbox = (await getWorklogDigestList(WORKLOG_LEAVE_MAILBOX_KEY, [WORKLOG_LEAVE_DEFAULT_MAILBOX]))[0];
+    return json({ recipients: await getWorklogDigestRecipients(), cc: await getWorklogDigestCc(), leaveMailbox });
+  }
+  // GET /admin/worklog-digest/leaves?date=YYYY-MM-DD -- read-only: who the
+  // digest would show as on leave that day, and which mail says so. Sends
+  // nothing. Default date: yesterday (IST), the day the next digest covers.
+  if (path === 'admin/worklog-digest/leaves' && method === 'GET') {
+    if (!isAdmin) return json({ error: 'Admin only' }, 403);
+    const q = url.searchParams.get('date') || '';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(q) ? q : istDateString(new Date(Date.now() - 24 * 3600_000));
+    const roster = WORKLOG_DIGEST_TEAMS.flatMap((t) => t.groups.flatMap((g) => g.members));
+    const r = await getLeavesForDigest(date, roster.map((m) => m.email));
+    const { leaves, ...info } = r;
+    return json({
+      date, ...info,
+      leaves: Array.from(leaves.values()).map((l) => ({ ...l, name: roster.find((m) => m.email === l.email)?.name })),
+    });
   }
 
   // POST /admin/ai-suggestion-scan -- runs automatically every 30 minutes
