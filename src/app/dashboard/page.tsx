@@ -46,7 +46,7 @@ function useCountUp(target: number, duration = 1200) {
   return display;
 }
 import Link from 'next/link';
-import { typeIcons, timeAgo, cn, resolveStatusColor } from '@/lib/utils';
+import { typeIcons, timeAgo, formatDate, cn, resolveStatusColor } from '@/lib/utils';
 import StatusBadge from '@/components/ui/StatusBadge';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
 import DotLoader from '@/components/ui/DotLoader';
@@ -60,34 +60,49 @@ type TabType = 'assigned' | 'worked_on' | 'viewed' | 'migration_reporters';
 
 type DashboardHighlight = 'stat-0' | 'stat-1' | 'stat-2' | 'stat-3' | 'spaces' | 'issues';
 
-function StatCard({ label, value, icon, iconClass, id, selected, onToggle }: {
-  label: string; value: number; icon: React.ReactNode; iconClass: string;
-  id: DashboardHighlight; selected: boolean; onToggle: () => void;
+function StatCard({ label, value, icon, iconClass, selected, onToggle, href }: {
+  label: string; value: number | null; icon: React.ReactNode; iconClass: string;
+  id: DashboardHighlight; selected: boolean;
+  // Only tiles that actually do something are interactive: onToggle filters
+  // the tab below, href navigates. Neither -> plain, non-clickable tile.
+  onToggle?: () => void; href?: string;
 }) {
-  const animated = useCountUp(value);
+  const animated = useCountUp(value ?? 0);
+  const body = (
+    <>
+      <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${iconClass}`}>
+        {icon}
+      </div>
+      <div>
+        <p className="text-2xl font-semibold leading-none text-jira-dark tabular-nums">{value === null ? '—' : animated.toLocaleString()}</p>
+        <p className="mt-0.5 text-[11.5px] text-gray-500">{label}</p>
+      </div>
+    </>
+  );
+  const base = 'flex items-center gap-3 rounded-lg border-2 bg-white p-4 shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2';
+  if (href) {
+    return <Link href={href} className={cn(base, 'cursor-pointer border-gray-200 hover:border-blue-300')}>{body}</Link>;
+  }
+  if (!onToggle) {
+    return <div className={cn(base, 'border-gray-200')}>{body}</div>;
+  }
   return (
     <div
       role="button" tabIndex={0} aria-pressed={selected}
       onClick={onToggle}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}
       className={cn(
-        'flex cursor-pointer items-center gap-3 rounded-lg border-2 bg-white p-4 shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2',
+        base, 'cursor-pointer',
         selected ? 'border-gray-900 shadow-md' : 'border-gray-200 hover:border-blue-300',
       )}
     >
-      <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${iconClass}`}>
-        {icon}
-      </div>
-      <div>
-        <p className="text-2xl font-semibold leading-none text-jira-dark tabular-nums">{animated.toLocaleString()}</p>
-        <p className="mt-0.5 text-[11.5px] text-gray-500">{label}</p>
-      </div>
+      {body}
     </div>
   );
 }
 
 function StatCards({ totalSpaces, openIssues, resolvedToday, teamMembers, isAdmin, highlightedBox, toggleHighlight }: {
-  totalSpaces: number; openIssues: number; resolvedToday: number; teamMembers: number; isAdmin: boolean;
+  totalSpaces: number; openIssues: number | null; resolvedToday: number | null; teamMembers: number; isAdmin: boolean;
   highlightedBox: DashboardHighlight | null; toggleHighlight: (id: DashboardHighlight) => void;
 }) {
   // Open Issues / Resolved count only the signed-in user's OWN assigned
@@ -97,18 +112,18 @@ function StatCards({ totalSpaces, openIssues, resolvedToday, teamMembers, isAdmi
   // changing the underlying query, since the click-to-filter "My Assigned
   // Tickets" behavior below only makes sense for a personal count.
   const stats = [
-    { label: 'Total Spaces',   value: totalSpaces,   icon: <Zap size={16} />,         iconClass: 'text-blue-500 bg-blue-50' },
-    { label: 'My Open Issues', value: openIssues,    icon: <AlertCircle size={16} />,  iconClass: 'text-orange-500 bg-orange-50' },
-    { label: 'My Resolved',    value: resolvedToday, icon: <CheckCircle2 size={16} />, iconClass: 'text-green-500 bg-green-50' },
+    { label: 'Total Spaces',    value: totalSpaces,   icon: <Zap size={16} />,         iconClass: 'text-blue-500 bg-blue-50', href: '/spaces' },
+    { label: 'My Open Tickets', value: openIssues,    icon: <AlertCircle size={16} />,  iconClass: 'text-orange-500 bg-orange-50', toggles: true },
+    { label: 'My Resolved',     value: resolvedToday, icon: <CheckCircle2 size={16} />, iconClass: 'text-green-500 bg-green-50', toggles: true },
     // Org-wide member count is admin-only info
     ...(isAdmin ? [{ label: 'Team Members', value: teamMembers, icon: <Users size={16} />, iconClass: 'text-purple-500 bg-purple-50' }] : []),
-  ];
+  ] as { label: string; value: number | null; icon: React.ReactNode; iconClass: string; href?: string; toggles?: boolean }[];
   return (
     <div className={cn('grid gap-4', isAdmin ? 'grid-cols-4' : 'grid-cols-3')}>
-      {stats.map((stat, i) => {
+      {stats.map(({ toggles, ...stat }, i) => {
         const id = `stat-${i}` as DashboardHighlight;
         return (
-          <StatCard key={i} {...stat} id={id} selected={highlightedBox === id} onToggle={() => toggleHighlight(id)} />
+          <StatCard key={i} {...stat} id={id} selected={highlightedBox === id} onToggle={toggles ? () => toggleHighlight(id) : undefined} />
         );
       })}
     </div>
@@ -125,8 +140,12 @@ export default function DashboardPage() {
   );
   const [activeTab, setActiveTab] = useState<TabType>('assigned');
   const [assignedIssues, setAssignedIssues] = useState<any[]>([]);
-  const [openIssuesCount, setOpenIssuesCount] = useState(0);
-  const [resolvedTodayCount, setResolvedTodayCount] = useState(0);
+  // null = not loaded yet / failed -> the stat card shows "—" instead of a fake 0.
+  const [openIssuesCount, setOpenIssuesCount] = useState<number | null>(null);
+  const [resolvedTodayCount, setResolvedTodayCount] = useState<number | null>(null);
+  // Real server-side total for the assigned tab (the list itself is capped at 50).
+  const [assignedTotal, setAssignedTotal] = useState<number | null>(null);
+  const [tabError, setTabError] = useState(false);
 
   // Fetch per-user stats — assigned tickets split by open vs done.
   // assigneeStrict:'true' is required here -- without it the backend's
@@ -136,16 +155,20 @@ export default function DashboardPage() {
   // cards -- confirmed for real: CF-21875 (actually assigned to Mayank
   // Jain) showed up under Bhanu's "My Resolved" purely because he'd done
   // manual testing on that ticket earlier, leaving a worked-on row behind.
-  useEffect(() => {
+  const loadStats = () => {
     if (!user?.id) return;
     // Open: my assigned tickets NOT in done status
     api.getIssues({ assignee: user.id, excludeDone: 'true', limit: '1', assigneeStrict: 'true' })
       .then((d: any) => setOpenIssuesCount(d.total ?? 0))
-      .catch(() => {});
+      .catch(() => setOpenIssuesCount(null));
     // Resolved: my assigned tickets IN done status
     api.getIssues({ assignee: user.id, statusCategory: 'done', limit: '1', assigneeStrict: 'true' })
       .then((d: any) => setResolvedTodayCount(d.total ?? 0))
-      .catch(() => {});
+      .catch(() => setResolvedTodayCount(null));
+  };
+  useEffect(() => {
+    loadStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
   const [showWelcome, setShowWelcome] = useState(false);
   const [quoteOffset, setQuoteOffset] = useState(0);
@@ -183,11 +206,6 @@ export default function DashboardPage() {
     });
   };
 
-  const panelShellClick = (e: React.MouseEvent, id: 'spaces' | 'issues') => {
-    if ((e.target as HTMLElement).closest('a, button')) return;
-    toggleHighlight(id);
-  };
-
   // Cache loaded tabs — avoid re-fetching on every tab switch
   const tabCache = useRef<Partial<Record<TabType, any[]>>>({});
 
@@ -214,34 +232,45 @@ export default function DashboardPage() {
   // view and clobbering whichever one was fetched more recently.
   const assignedResolvedCache = useRef<any[] | null>(null);
 
-  const loadTabData = async (tab: TabType, forceRefresh = false) => {
+  const assignedResolvedTotal = useRef<number | null>(null);
+  const assignedOpenTotal = useRef<number | null>(null);
+
+  // silent: background refresh (window focus / Refresh button) -- keep the
+  // current rows on screen instead of flashing the full loader.
+  const loadTabData = async (tab: TabType, forceRefresh = false, silent = false) => {
     if (tab === 'assigned' && highlightedBox === 'stat-2') {
       if (!forceRefresh && assignedResolvedCache.current) {
         setAssignedIssues(assignedResolvedCache.current);
+        setAssignedTotal(assignedResolvedTotal.current);
+        setTabError(false);
         return;
       }
-      setLoading(true);
+      if (!silent) setLoading(true);
       try {
         if (user) {
           const data = await api.getIssues({ assignee: user.id, statusCategory: 'done', limit: '50', assigneeStrict: 'true' });
           const issues = data.issues || [];
           setAssignedIssues(issues);
           assignedResolvedCache.current = issues;
+          assignedResolvedTotal.current = data.total ?? issues.length;
+          setAssignedTotal(assignedResolvedTotal.current);
+          setTabError(false);
         }
-      } catch { /* ignore */ }
+      } catch { if (!silent) setTabError(true); }
       setLoading(false);
       return;
     }
 
     // Return cached data instantly if available and not forcing refresh
     if (!forceRefresh && tabCache.current[tab]) {
-      if (tab === 'assigned') setAssignedIssues(tabCache.current[tab]!);
+      if (tab === 'assigned') { setAssignedIssues(tabCache.current[tab]!); setAssignedTotal(assignedOpenTotal.current); }
       else if (tab === 'migration_reporters') setMigrationReporters(tabCache.current[tab]!);
       else setRecentIssues(tabCache.current[tab]!);
+      setTabError(false);
       return;
     }
 
-    setLoading(true);
+    if (!silent) { setLoading(true); setTabError(false); }
     try {
       if (tab === 'assigned' && user) {
         // Limit to 50 for speed — enough for dashboard. excludeDone so a
@@ -255,8 +284,10 @@ export default function DashboardPage() {
         const issues = data.issues || [];
         setAssignedIssues(issues);
         tabCache.current[tab] = issues;
+        assignedOpenTotal.current = data.total ?? issues.length;
+        setAssignedTotal(assignedOpenTotal.current);
       } else if (tab === 'worked_on' && user) {
-        const data = await api.request<{ issues: any[] }>(`/worked-on?userId=${user.id}`).catch(() => ({ issues: [] }));
+        const data = await api.request<{ issues: any[] }>(`/worked-on?userId=${user.id}`);
         setRecentIssues(data.issues || []);
         tabCache.current[tab] = data.issues || [];
       } else if (tab === 'viewed') {
@@ -265,22 +296,41 @@ export default function DashboardPage() {
         if (recentIssueItems.length === 0) { setRecentIssues([]); setLoading(false); return; }
         // Single bulk fetch using keys filter instead of N individual calls
         const keys = recentIssueItems.map(i => i.id);
-        const data = await api.getIssues({ keys: keys.join(','), limit: '15' }).catch(() => ({ issues: [] }));
+        const data = await api.getIssues({ keys: keys.join(','), limit: '15' });
         // Sort by visit order from localStorage
         const issueMap = new Map((data.issues || []).map((i: any) => [i.key, i]));
         const ordered = keys.map(k => issueMap.get(k)).filter(Boolean) as any[];
         setRecentIssues(ordered);
         tabCache.current[tab] = ordered;
       } else if (tab === 'migration_reporters' && canSeeMigrationReporters) {
-        const data = await api.request<{ reporters: any[] }>('/migration-reporters').catch(() => ({ reporters: [] }));
+        const data = await api.request<{ reporters: any[] }>('/migration-reporters');
         setMigrationReporters(data.reporters || []);
         tabCache.current[tab] = data.reporters || [];
       } else {
         setRecentIssues([]);
       }
-    } catch { /* ignore */ }
+      setTabError(false);
+    } catch {
+      // A silent refresh failure keeps the rows already on screen.
+      if (!silent) setTabError(true);
+    }
     setLoading(false);
   };
+
+  // Refresh the current tab + stat cards when the window regains focus
+  // (throttled), so counts don't go stale while the tab sits in the background.
+  const refreshRef = useRef<() => void>(() => {});
+  refreshRef.current = () => { loadStats(); if (user?.id) loadTabData(activeTab, true, true); };
+  const lastRefresh = useRef(Date.now());
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastRefresh.current < 60_000) return;
+      lastRefresh.current = Date.now();
+      refreshRef.current();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const currentIssues = activeTab === 'assigned' ? assignedIssues : recentIssues;
 
@@ -297,7 +347,7 @@ export default function DashboardPage() {
     : currentIssues;
 
   const tabs: { key: TabType; label: string; count?: number }[] = [
-    { key: 'assigned', label: highlightedBox === 'stat-2' ? 'My Assigned Tickets — Resolved' : 'My Assigned Tickets', count: assignedIssues.length },
+    { key: 'assigned', label: highlightedBox === 'stat-2' ? 'My Assigned Tickets — Resolved' : 'My Assigned Tickets', count: assignedTotal ?? assignedIssues.length },
     { key: 'worked_on', label: 'Worked On' },
     { key: 'viewed', label: 'Viewed' },
     ...(canSeeMigrationReporters ? [{ key: 'migration_reporters' as const, label: 'Migration Reporters' }] : []),
@@ -372,7 +422,7 @@ export default function DashboardPage() {
         )}
       </div>
 
-      <ChristmasCountdown firstName={user?.firstName} resolved={resolvedTodayCount} open={openIssuesCount} />
+      <ChristmasCountdown firstName={user?.firstName} resolved={resolvedTodayCount ?? 0} open={openIssuesCount ?? 0} />
 
       {/* Stats row */}
       <StatCards
@@ -388,14 +438,7 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-1 gap-5">
         {/* Issues panel — full width */}
-        <div
-          role="presentation"
-          onClick={(e) => panelShellClick(e, 'issues')}
-          className={cn(
-            'col-span-1 cursor-default overflow-hidden rounded-lg border-2 bg-white shadow-sm transition-colors',
-            highlightedBox === 'issues' ? 'border-gray-900 shadow-md' : 'border-gray-200 hover:border-blue-300',
-          )}
-        >
+        <div className="col-span-1 overflow-hidden rounded-lg border-2 border-gray-200 bg-white shadow-sm">
           {/* Tabs */}
           <div className="flex items-center justify-between overflow-x-auto border-b border-gray-200 bg-gray-50 px-4">
             <div className="flex items-center">
@@ -415,6 +458,7 @@ export default function DashboardPage() {
                 </button>
               ))}
             </div>
+            <div className="flex flex-shrink-0 items-center gap-2">
             {/* Worked On mixes every department a ticket passed through into one
                 list — let it be scoped down to just one queue (e.g. Migration
                 or Dev) instead of always showing the mix. */}
@@ -430,6 +474,16 @@ export default function DashboardPage() {
                 ))}
               </select>
             )}
+              <button
+                type="button"
+                onClick={() => { lastRefresh.current = Date.now(); loadStats(); loadTabData(activeTab, true); }}
+                disabled={loading}
+                title="Refresh"
+                className="rounded-md px-2 py-1 text-[12px] font-medium text-gray-500 hover:bg-gray-200 hover:text-gray-900 disabled:opacity-50"
+              >
+                Refresh
+              </button>
+            </div>
           </div>
 
           {/* Tab content — capped height + its own scroll, so a long list
@@ -439,6 +493,14 @@ export default function DashboardPage() {
           <div className="min-h-[320px] max-h-[560px] overflow-y-auto">
             {loading ? (
               <DotLoader className="py-20" />
+            ) : tabError ? (
+              <div className="flex flex-col items-center justify-center py-16 text-center">
+                <AlertCircle size={32} className="mb-3 text-red-300" />
+                <p className="text-[13px] font-medium text-red-600">{"Couldn't load this list."}</p>
+                <button type="button" onClick={() => loadTabData(activeTab, true)} className="mt-2 text-[12.5px] font-medium text-blue-600 hover:text-blue-800">
+                  Retry
+                </button>
+              </div>
             ) : activeTab === 'migration_reporters' ? (
               migrationReporters.length > 0 ? (
                 <table className="w-full">
@@ -464,7 +526,7 @@ export default function DashboardPage() {
                         <td data-hj-suppress className="px-2 py-2.5 text-[12.5px] text-gray-600">{r.email || '—'}</td>
                         <td className="px-2 py-2.5 text-[12.5px] text-gray-900 font-medium">{r.ticketCount}</td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-gray-500">
-                          {r.lastActivity ? timeAgo(r.lastActivity) : '—'}
+                          {r.lastActivity ? <span title={formatDate(r.lastActivity)}>{timeAgo(r.lastActivity)}</span> : '—'}
                         </td>
                       </tr>
                     ))}
@@ -477,6 +539,7 @@ export default function DashboardPage() {
                 </div>
               )
             ) : displayedIssues.length > 0 ? (
+              <>
               <table className="w-full">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-gray-200 bg-gray-50 text-gray-500">
@@ -489,7 +552,7 @@ export default function DashboardPage() {
                       </>
                     )}
                     <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-24">Status</th>
-                    <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-10">P</th>
+                    <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-16">Priority</th>
                     <th className="px-4 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-20">Updated</th>
                   </tr>
                 </thead>
@@ -517,7 +580,7 @@ export default function DashboardPage() {
                           </div>
                         </td>
                         <td className="px-2 py-2.5 max-w-0">
-                          <Link href={issueHref} className="block truncate text-[13px] text-gray-900 transition-colors group-hover:text-jira-dark">
+                          <Link href={issueHref} title={issue.summary} className="block truncate text-[13px] text-gray-900 transition-colors group-hover:text-jira-dark">
                             {issue.summary}
                           </Link>
                         </td>
@@ -535,18 +598,34 @@ export default function DashboardPage() {
                         <td className="px-2 py-2.5">
                           <PriorityIcon priority={issue.priority} size={14} />
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-gray-500">{timeAgo(issue.updatedAt || issue.createdAt)}</td>
+                        <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-gray-500" title={formatDate(issue.updatedAt || issue.createdAt)}>{timeAgo(issue.updatedAt || issue.createdAt)}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+              {(() => {
+                const fullCount = activeTab === 'assigned' ? (assignedTotal ?? displayedIssues.length) : displayedIssues.length;
+                if (fullCount <= 12) return null;
+                return (
+                  <div className="flex items-center justify-between border-t border-gray-100 px-4 py-2 text-[12px] text-gray-500">
+                    <span>Showing 12 of {fullCount.toLocaleString()}</span>
+                    {/* Filters' ?assignee= also matches tickets you worked on, so its count can be a little higher. */}
+                    {activeTab === 'assigned' && user?.id && (
+                      <Link href={`/filters?assignee=${encodeURIComponent(user.id)}`} className="font-medium text-blue-600 hover:text-blue-800">
+                        View all →
+                      </Link>
+                    )}
+                  </div>
+                );
+              })()}
+              </>
             ) : (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <CheckCircle2 size={32} className="mb-3 text-gray-300" />
                 <p className="text-[13px] font-medium text-gray-500">
                   {activeTab === 'assigned'
-                    ? (highlightedBox === 'stat-2' ? 'No resolved tickets assigned to you yet' : 'No open issues assigned to you')
+                    ? (highlightedBox === 'stat-2' ? 'No resolved tickets assigned to you yet' : 'No open tickets assigned to you')
                     : 'Nothing here yet'}
                 </p>
                 {activeTab === 'assigned' && highlightedBox !== 'stat-2' && <p className="mt-1 text-[12px] text-gray-400">{"You're all caught up!"}</p>}

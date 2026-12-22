@@ -29,8 +29,11 @@ function SearchInner() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [error, setError] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
 
-  const handleSearch = async (q = query) => {
+  const handleSearch = async (q = query, pg = 1) => {
     if (!q.trim()) return;
     const key = extractIssueKey(q);
     if (key) {
@@ -38,13 +41,21 @@ function SearchInner() {
       return;
     }
     setLoading(true);
+    setError(false);
     try {
-      const data = await api.search(q, 1);
+      const data = await api.search(q, pg);
       setResults(data.issues);
       setTotal(data.total);
+      setPage(data.page || pg);
+      setTotalPages(data.totalPages || 1);
       setSearched(true);
     } catch {
       setResults([]);
+      setTotal(0);
+      setPage(1);
+      setTotalPages(1);
+      setError(true);
+      setSearched(true);
     } finally {
       setLoading(false);
     }
@@ -74,10 +85,19 @@ function SearchInner() {
           Refine the query from the header instead of here. */}
 
       {/* Results header */}
-      {searched && !loading && (
+      {searched && !loading && !error && (
         <p className="text-sm text-gray-500">
-          {total > 0 ? `${total} result${total === 1 ? '' : 's'} for "${query}"` : `No results for "${query}"`}
+          {total > 0
+            ? `${total.toLocaleString()} ticket${total === 1 ? '' : 's'} for "${query}"${totalPages > 1 ? ` — showing ${results.length} on page ${page} of ${totalPages}. Refine your search or use Filters for more.` : ''}`
+            : `No results for "${query}"`}
         </p>
+      )}
+
+      {searched && !loading && error && (
+        <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3 flex items-center gap-3">
+          <span>Search failed — try again.</span>
+          <button onClick={() => handleSearch(query, page)} className="font-medium underline hover:no-underline">Retry</button>
+        </div>
       )}
 
       {/* Without the removed search box's "Searching…" button label, loading
@@ -95,7 +115,7 @@ function SearchInner() {
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Summary</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-24">Space</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-36">Status</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-8">P</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-20">Priority</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-36">Assignee</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase w-28">Updated</th>
               </tr>
@@ -114,7 +134,7 @@ function SearchInner() {
                         {issue.cfKey ?? issue.key}
                       </Link>
                     </td>
-                    <td className="px-4 py-2.5 text-sm text-gray-900 truncate max-w-md">{issue.summary}</td>
+                    <td className="px-4 py-2.5 text-sm text-gray-900 truncate max-w-md" title={issue.summary}>{issue.summary}</td>
                     {/* The raw internal space key (e.g. "TESTIN") means nothing to a
                         user -- every other space reference in the app (nav sidebar,
                         breadcrumbs) shows the friendly name ("CloudFuze Board"
@@ -131,10 +151,17 @@ function SearchInner() {
               })}
             </tbody>
           </table>
+          {totalPages > 1 && (
+            <div className="flex items-center justify-end gap-2 px-4 py-2 border-t border-gray-100 text-xs text-gray-500">
+              <button onClick={() => handleSearch(query, page - 1)} disabled={page <= 1} className="px-2 py-1 rounded border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">Prev</button>
+              <span>Page {page} of {totalPages}</span>
+              <button onClick={() => handleSearch(query, page + 1)} disabled={page >= totalPages} className="px-2 py-1 rounded border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">Next</button>
+            </div>
+          )}
         </div>
       )}
 
-      {searched && results.length === 0 && !loading && (
+      {searched && results.length === 0 && !loading && !error && (
         <div className="text-center py-16 text-gray-400">
           <Search size={40} className="mx-auto mb-3 opacity-30" />
           <p className="text-sm">No tickets found for "{query}"</p>

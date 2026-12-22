@@ -227,14 +227,23 @@ function withDisambiguatedLabels<T extends { dept: string; spaceKey?: string | n
 }
 
 /* ─── stat card (always clickable, even at 0 — it's a real, if empty, ticket list) ─── */
-function StatTile({ label, value, icon, iconClass, href }: { label: string; value: number; icon: React.ReactNode; iconClass: string; href: string }) {
-  return (
-    <Link href={href} className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-colors hover:border-blue-300 hover:shadow-md">
+// href omitted -> plain tile (used where the count can't be shown as a ticket list).
+function StatTile({ label, value, icon, iconClass, href, title }: { label: string; value: number; icon: React.ReactNode; iconClass: string; href?: string; title?: string }) {
+  const body = (
+    <>
       <div className={cn('flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg', iconClass)}>{icon}</div>
       <div className="min-w-0">
         <p className="text-2xl font-bold leading-none text-gray-900 tabular-nums">{value.toLocaleString()}</p>
         <p className="mt-1 line-clamp-2 text-[11.5px] leading-tight text-gray-500">{label}</p>
       </div>
+    </>
+  );
+  if (!href) {
+    return <div title={title} className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">{body}</div>;
+  }
+  return (
+    <Link href={href} title={title} className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-colors hover:border-blue-300 hover:shadow-md">
+      {body}
     </Link>
   );
 }
@@ -924,6 +933,7 @@ export default function MyDashboardPage() {
   const canViewMigrationOnly = !canViewAllQueues && user?.role === 'migration_manager';
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [allUsers, setAllUsers] = useState<any[]>([]);
   // Keyed by queue name (e.g. "Migration", "Infra", "QA") -- every queue
   // found across every space, not just Migration/Dev.
@@ -1032,8 +1042,9 @@ export default function MyDashboardPage() {
       from: from.toISOString(),
       to: to.toISOString(),
     })
-      .then((d: any) => { if (loadSeqRef.current === seq) { setData(d); setLastSyncedAt(Date.now()); } })
-      .catch(() => {})
+      .then((d: any) => { if (loadSeqRef.current === seq) { setData(d); setLoadError(false); setLastSyncedAt(Date.now()); } })
+      // A failed background poll keeps the last good data quietly.
+      .catch(() => { if (loadSeqRef.current === seq && !isPoll) setLoadError(true); })
       .finally(() => { if (loadSeqRef.current === seq && !isPoll) setLoading(false); });
   }, [viewedUserId, viewedQueueDept, dateRangeKey]);
 
@@ -1055,7 +1066,19 @@ export default function MyDashboardPage() {
     return () => { if (stopPolling) stopPolling(); };
   }, [load, viewedQueueDept]);
 
-  if (loading || !data) {
+  // Full-page loader only before the first data arrives; later reloads
+  // (filter/user/date changes) keep the current content visible, dimmed.
+  if (!data) {
+    if (loadError && !loading) {
+      return (
+        <div className="flex min-h-full flex-col items-center justify-center gap-2 py-24 text-center">
+          <p className="text-[14px] font-medium text-red-600">{"Couldn't load dashboard"}</p>
+          <button type="button" onClick={() => load(false)} className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-[13px] font-medium text-gray-700 hover:bg-gray-50">
+            Retry
+          </button>
+        </div>
+      );
+    }
     // py-24 was just top/bottom padding on a small inline element — it sat
     // near the top of the page instead of centered in the actual available
     // height, leaving a large, obviously-empty area below it. min-h-full +
@@ -1117,9 +1140,15 @@ export default function MyDashboardPage() {
   const barDataFor = (rows: { dept: string; label: string; spaceKey: string | null; count: number }[]) =>
     rows.map((r) => ({ ...r, href: filtersHref({ assignee: targetUserId, space: r.spaceKey || undefined, queue: r.spaceKey ? r.dept : undefined }) }));
 
-  const viewedName = viewedUserId && viewedUserId !== user?.id
+  const viewingOther = !!viewedUserId && viewedUserId !== user?.id;
+  const viewedName = viewingOther
     ? (allUsers.find((u) => u.id === viewedUserId)?.firstName || 'another user')
     : user?.firstName;
+  // "Resolved by Me" -> "Resolved by Ravi" when an admin views someone else.
+  const otherFirst = viewingOther ? (allUsers.find((u) => u.id === viewedUserId)?.firstName || 'User') : '';
+  const me = (label: string) => (viewingOther
+    ? label.replace(/\bMe\b/g, otherFirst).replace(/^My\b/, `${otherFirst}'s`).replace(/\(My\b/, `(${otherFirst}'s`)
+    : label);
   const dateRangeLabel = DATE_RANGE_OPTIONS.find((o) => o.key === dateRangeKey)?.label;
 
   return (
@@ -1135,7 +1164,13 @@ export default function MyDashboardPage() {
     // the individual stat/report tiles inside it are already framed.
     <div className="min-h-full bg-gray-100 p-6">
     <div className="mx-auto max-w-[1400px]">
-    <div className="space-y-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+    <div className={cn('space-y-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm', loading && 'opacity-60 transition-opacity')} aria-busy={loading}>
+      {loadError && !loading && (
+        <div className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-[13px] text-red-700">
+          {"Couldn't refresh the dashboard — showing the last loaded data."}
+          <button type="button" onClick={() => load(false)} className="font-medium underline hover:no-underline">Retry</button>
+        </div>
+      )}
       {/* Top-level view tabs: "My Dashboard" (everyone) + one tab per queue
           the current user is allowed to see. A plain developer/viewer/etc.
           only ever gets the one "My Dashboard" tab -- rather than render a
@@ -1246,12 +1281,12 @@ export default function MyDashboardPage() {
       {ALL_WIDGET_IDS.filter((id) => DASHBOARD_WIDGETS.find((w) => w.id === id)?.group === 'Stats' && enabledWidgets.has(id)).length > 0 && (
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
         {enabledWidgets.has('myOpenTickets') && <StatTile
-          label="My Open Tickets" value={cards.myOpenTickets || 0}
+          label={me('My Open Tickets')} value={cards.myOpenTickets || 0}
           icon={<Layers size={17} className="text-blue-600" />} iconClass="bg-blue-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.myOpenTickets || []).join(',') })}
         />}
         {enabledWidgets.has('inProgress') && <StatTile
-          label="In Progress (With Me)" value={cards.inProgress || 0}
+          label={me('In Progress (With Me)')} value={cards.inProgress || 0}
           icon={<Loader2 size={17} className="text-purple-600" />} iconClass="bg-purple-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.inProgress || []).join(',') })}
         />}
@@ -1261,24 +1296,24 @@ export default function MyDashboardPage() {
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.waitingOrOnHold || []).join(',') })}
         />}
         {enabledWidgets.has('resolvedByMe') && <StatTile
-          label="Resolved by Me" value={cards.resolvedByMe || 0}
+          label={me('Resolved by Me')} value={cards.resolvedByMe || 0}
           icon={<CheckCircle2 size={17} className="text-green-600" />} iconClass="bg-green-50"
           href={filtersHref({ assignee: targetUserId, status: (cardStatuses.resolvedByMe || []).join(',') })}
         />}
         {enabledWidgets.has('reportedByMe') && <StatTile
-          label="Reported by Me" value={cards.reportedByMe || 0}
+          label={me('Reported by Me')} value={cards.reportedByMe || 0}
           icon={<Send size={17} className="text-teal-600" />} iconClass="bg-teal-50"
           href={filtersHref({ reporter: targetUserId })}
         />}
         {enabledWidgets.has('slaRunning') && <StatTile
-          label="SLA Running (With Me)" value={cards.slaRunning || 0}
+          label={me('SLA Running (With Me)')} value={cards.slaRunning || 0}
           icon={<Hourglass size={17} className="text-indigo-600" />} iconClass="bg-indigo-50"
-          href={slaNotBreachedHref}
+          href={filtersHref({ assignee: targetUserId, slaBreached: 'no', status: (cardStatuses.myOpenTickets || []).join(',') })}
         />}
         {enabledWidgets.has('slaBreachingSoon') && <StatTile
           label="SLA Breaching Soon" value={cards.slaBreachingSoon || 0}
           icon={<AlertTriangle size={17} className="text-red-600" />} iconClass="bg-red-50"
-          href={slaNotBreachedHref}
+          title="Not available as a list"
         />}
       </div>
       )}
@@ -1287,10 +1322,10 @@ export default function MyDashboardPage() {
       {(enabledWidgets.has('byStatus') || enabledWidgets.has('byPriority') || enabledWidgets.has('slaStatus') || enabledWidgets.has('slaCompliance')) && (
       <Section title="Ticket Breakdown" subtitle="Status, priority, and SLA standing">
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-4 lg:items-stretch">
-        {enabledWidgets.has('byStatus') && <Card title="My Tickets by Status" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={statusDonutData} fallbackHref={myAssignedFallback} /></Card>}
-        {enabledWidgets.has('byPriority') && <Card title="My Tickets by Priority" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={priorityDonutData} fallbackHref={myAssignedFallback} /></Card>}
-        {enabledWidgets.has('slaStatus') && <Card title="SLA Status (My Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={slaStatusDonutData} fallbackHref={myAssignedFallback} /></Card>}
-        {enabledWidgets.has('slaCompliance') && <Card title="SLA Compliance (My Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
+        {enabledWidgets.has('byStatus') && <Card title={me('My Tickets by Status')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={statusDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('byPriority') && <Card title={me('My Tickets by Priority')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={priorityDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('slaStatus') && <Card title={me('SLA Status (My Tickets)')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}><Donut data={slaStatusDonutData} fallbackHref={myAssignedFallback} /></Card>}
+        {enabledWidgets.has('slaCompliance') && <Card title={me('SLA Compliance (My Tickets)')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <Donut data={slaComplianceDonutData} centerLabel={`${data.slaCompliancePct ?? 100}%`} centerSub="Compliance" fallbackHref={myAssignedFallback} />
         </Card>}
       </div>
@@ -1307,17 +1342,17 @@ export default function MyDashboardPage() {
       {(enabledWidgets.has('movedByMe') || enabledWidgets.has('receivedByMe') || enabledWidgets.has('bySourceDept') || enabledWidgets.has('journey')) && (
       <Section title="Activity & Department Trends" subtitle={dateRangeLabel} defaultOpen={false}>
       <div className={cn('grid grid-cols-1 gap-3', journey.length === 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
-        {enabledWidgets.has('movedByMe') && <Card title="Tickets Moved to Other Departments (By Me)" subtitle={dateRangeLabel} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
+        {enabledWidgets.has('movedByMe') && <Card title={me('Tickets Moved to Other Departments (By Me)')} subtitle={dateRangeLabel} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(movedByMe.map((r) => ({ ...r, count: r.cnt })))} color="#3B82F6" fallbackHref={myAssignedFallback} />
         </Card>}
         {enabledWidgets.has('receivedByMe') && <Card title="Tickets Received from Other Departments" subtitle={dateRangeLabel} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(receivedByMe.map((r) => ({ ...r, count: r.cnt })))} color="#8B5CF6" fallbackHref={myAssignedFallback} />
         </Card>}
-        {enabledWidgets.has('bySourceDept') && <Card title="My Current Tickets by Source Department (From)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
+        {enabledWidgets.has('bySourceDept') && <Card title={me('My Current Tickets by Source Department (From)')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <DeptBarChart data={barDataFor(bySourceDept)} color="#14B8A6" fallbackHref={myAssignedFallback} />
         </Card>}
         {enabledWidgets.has('journey') && journey.length === 0 && (
-          <Card title="My Ticket Journey (Current Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
+          <Card title={me('My Ticket Journey (Current Tickets)')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
             <DeptBarChart data={[]} color="#F59E0B" fallbackHref={myAssignedFallback} />
           </Card>
         )}
@@ -1325,7 +1360,7 @@ export default function MyDashboardPage() {
 
       {/* Ticket journey — full width, only rendered once there's real data */}
       {enabledWidgets.has('journey') && journey.length > 0 && (
-        <Card title="My Ticket Journey (Current Tickets)" onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
+        <Card title={me('My Ticket Journey (Current Tickets)')} onRefresh={() => load(true)} lastSyncedAt={lastSyncedAt}>
           <div className="w-full space-y-4">
             {journey.map((j, i) => {
               const stageIdx = j.completed >= j.total * 0.5 ? 3 : j.waiting >= j.total * 0.5 ? 2 : j.inProgress >= j.total * 0.5 ? 1 : 0;

@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '@/store';
 import { api } from '@/lib/api';
 import { setVisibleInterval } from '@/lib/visible-interval';
-import { timeAgo, cn, getEffectiveIssueStatus, resolveStatusColor } from '@/lib/utils';
+import { timeAgo, formatDate, cn, getEffectiveIssueStatus, resolveStatusColor } from '@/lib/utils';
 import StatusBadge from '@/components/ui/StatusBadge';
 import Link from 'next/link';
 import { PriorityIcon } from '@/components/ui/PriorityIcon';
@@ -114,11 +114,18 @@ const PRIORITY_LABELS: Record<string, string> = {
 };
 
 
+/** Keep filter buttons compact: cut long values to ~16 chars. */
+function truncLabel(s: string, max = 16) {
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
 /* ─── inline dropdown ─── */
 function DropBtn({
-  label, options, selected, onChange, align = 'left', counts,
+  label, options, selected, onChange, align = 'left', counts, summary = true,
 }: {
   label: string;
+  // false: keep the plain "Label (n)" button (e.g. Columns) instead of naming the selection.
+  summary?: boolean;
   options: { value: string; label: string }[];
   selected: string[];
   onChange: (v: string[]) => void;
@@ -137,8 +144,11 @@ function DropBtn({
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) { setOpen(false); setQ(''); }
     };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); setQ(''); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
   // dropPos was only ever computed once, at the moment the button was clicked — scrolling
@@ -175,6 +185,10 @@ function DropBtn({
     onChange(selected.includes(val) ? selected.filter((v) => v !== val) : [...selected, val]);
 
   const active = selected.length > 0;
+  // Show what's selected on the button itself ("Assignee: Ravi K", "Assignee: Ravi K +1").
+  const selLabels = selected.map((v) => options.find((o) => o.value === v)?.label || v);
+  const btnText = !active || !summary ? label
+    : `${label}: ${truncLabel(selLabels[0])}${selLabels.length > 1 ? ` +${selLabels.length - 1}` : ''}`;
 
   const handleToggle = () => {
     if (!open && ref.current) {
@@ -188,6 +202,7 @@ function DropBtn({
     <div ref={ref} className="flex-shrink-0">
       <button
         onClick={handleToggle}
+        title={active && summary ? `${label}: ${selLabels.join(', ')}` : undefined}
         className={cn(
           'flex items-center gap-1 rounded border px-3 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap',
           active
@@ -195,8 +210,8 @@ function DropBtn({
             : 'border-gray-300 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50',
         )}
       >
-        {label}
-        {active && (
+        {btnText}
+        {active && !summary && (
           <span className="ml-0.5 text-[10px] font-bold text-blue-600">({selected.length})</span>
         )}
         <ChevronDown size={12} className={cn('ml-0.5 text-gray-400 transition-transform', open && 'rotate-180')} />
@@ -212,7 +227,8 @@ function DropBtn({
             <div className="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1.5">
               <Search size={12} className="text-gray-400 flex-shrink-0" />
               <input
-                                value={q}
+                autoFocus
+                value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder={`Search ${label.toLowerCase()}…`}
                 className="flex-1 bg-transparent text-[12px] text-gray-700 outline-none placeholder:text-gray-400"
@@ -290,8 +306,11 @@ function SpaceQueueDropBtn({
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) { setOpen(false); setQ(''); }
     };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); setQ(''); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
   const filtered = spaces.filter((sp: any) => (sp.name || '').toLowerCase().includes(q.toLowerCase()));
@@ -337,7 +356,11 @@ function SpaceQueueDropBtn({
   };
 
   const active = selSpaces.length > 0;
-  const label = selQueue ? `Queue: ${selQueue}` : active ? `Queue (${selSpaces.length})` : 'Queue';
+  const selSpaceNames = selSpaces.map((k) => spaces.find((sp: any) => sp.key === k)?.name || k);
+  const label = selQueue
+    ? `Queue: ${truncLabel(selQueue)}`
+    : active ? `Queue: ${truncLabel(selSpaceNames[0])}${selSpaceNames.length > 1 ? ` +${selSpaceNames.length - 1}` : ''}` : 'Queue';
+  const fullLabel = selQueue ? `Queue: ${selQueue} (${selSpaceNames.join(', ')})` : active ? `Queue: ${selSpaceNames.join(', ')}` : undefined;
 
   const handleToggle = () => {
     if (!open && ref.current) {
@@ -351,6 +374,7 @@ function SpaceQueueDropBtn({
     <div ref={ref} className="flex-shrink-0">
       <button
         onClick={handleToggle}
+        title={fullLabel}
         className={cn(
           'flex items-center gap-1 rounded border px-3 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap',
           active
@@ -370,7 +394,8 @@ function SpaceQueueDropBtn({
             <div className="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1.5">
               <Search size={12} className="text-gray-400 flex-shrink-0" />
               <input
-                                value={q}
+                autoFocus
+                value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder="Search queue…"
                 className="flex-1 bg-transparent text-[12px] text-gray-700 outline-none placeholder:text-gray-400"
@@ -468,8 +493,18 @@ function SaveModal({
   const [name, setName] = useState(editFilter?.name || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  // A filter with no criteria would just match every ticket.
+  const hasCriteria = Object.entries(criteria).some(([k, v]) =>
+    k !== 'extras' && (Array.isArray(v) ? v.length > 0 : Boolean(v)));
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  }, [onClose]);
 
   const handleSave = async () => {
+    if (!hasCriteria) return;
     if (!name.trim()) { setErr('Name is required'); return; }
     setSaving(true);
     try {
@@ -503,13 +538,16 @@ function SaveModal({
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-[13px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
             />
           </div>
+          {!hasCriteria && (
+            <p className="text-[12px] text-gray-500">Pick at least one filter (space, assignee, status…) before saving.</p>
+          )}
         </div>
         <div className="flex justify-end gap-3 border-t border-gray-100 bg-gray-50 px-5 py-3">
           <button onClick={onClose}
             className="rounded-md border border-gray-300 px-4 py-2 text-[12.5px] font-medium text-gray-700 hover:bg-white transition-colors">
             Cancel
           </button>
-          <button onClick={handleSave} disabled={saving}
+          <button onClick={handleSave} disabled={saving || !hasCriteria}
             className="rounded-md bg-blue-600 px-5 py-2 text-[12.5px] font-semibold text-white hover:bg-blue-700 disabled:opacity-60 transition-colors">
             {saving ? 'Saving…' : editFilter ? 'Update' : 'Save filter'}
           </button>
@@ -604,8 +642,11 @@ function DateDropBtn({
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
   const [dropPos, setDropPos] = useState<{ top: number; left: number } | null>(null);
@@ -804,7 +845,7 @@ function DateDropBtn({
 // actually fit without scrolling.
 const STATIC_COLUMN_OPTIONS = [
   { value: 'assignee', label: 'Assignee' },
-  { value: 'reportedBy', label: 'Reported By' },
+  { value: 'reportedBy', label: 'Reporter' },
   { value: 'status', label: 'Status' },
   { value: 'priority', label: 'Priority' },
   { value: 'slaBreached', label: 'SLA Breached' },
@@ -819,16 +860,16 @@ const VISIBLE_COLUMNS_STORAGE_KEY = 'filters_visible_static_columns_v1';
 const EXTRA_FILTER_OPTIONS = [
   { id: 'reporter',       label: 'Reporter',        group: 'People' },
   { id: 'projectManager', label: 'Project Manager', group: 'People' },
-  { id: 'priority',       label: 'Priority',        group: 'Issue' },
-  { id: 'department',     label: 'Department',      group: 'Issue' },
-  { id: 'productType',    label: 'Product Type',    group: 'Issue' },
-  { id: 'productionTicket', label: 'Production Ticket', group: 'Issue' },
-  { id: 'combination',    label: 'Combination',     group: 'Issue' },
-  { id: 'customerName',   label: 'Customer Name',   group: 'Issue' },
-  { id: 'clientName',     label: 'Client Name',     group: 'Issue' },
-  { id: 'projectPool',    label: 'Project Pool',    group: 'Issue' },
-  { id: 'infraIssueType', label: 'Infra Issue Type', group: 'Issue' },
-  { id: 'ticketCategory', label: 'Ticket Category', group: 'Issue' },
+  { id: 'priority',       label: 'Priority',        group: 'Ticket' },
+  { id: 'department',     label: 'Department',      group: 'Ticket' },
+  { id: 'productType',    label: 'Product Type',    group: 'Ticket' },
+  { id: 'productionTicket', label: 'Production Ticket', group: 'Ticket' },
+  { id: 'combination',    label: 'Combination',     group: 'Ticket' },
+  { id: 'customerName',   label: 'Customer Name',   group: 'Ticket' },
+  { id: 'clientName',     label: 'Client Name',     group: 'Ticket' },
+  { id: 'projectPool',    label: 'Project Pool',    group: 'Ticket' },
+  { id: 'infraIssueType', label: 'Infra Issue Type', group: 'Ticket' },
+  { id: 'ticketCategory', label: 'Ticket Category', group: 'Ticket' },
   { id: 'created',        label: 'Created date',    group: 'Date' },
   { id: 'updated',        label: 'Updated date',    group: 'Date' },
   { id: 'worked',         label: 'Worked',          group: 'Date' },
@@ -847,8 +888,11 @@ function TextFilterBtn({ label, value, onChange }: { label: string; value: strin
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
   // Keep the panel glued to the button while scrolling instead of staying wherever
   // it first appeared (see the identical fix + comment on DropBtn above).
@@ -927,8 +971,11 @@ function MoreFiltersBtn({
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) { setOpen(false); setQ(''); }
     };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); setQ(''); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
   const handleToggle = () => {
@@ -944,7 +991,7 @@ function MoreFiltersBtn({
     !qLow || o.label.toLowerCase().includes(qLow) || o.group.toLowerCase().includes(qLow),
   );
 
-  const visibleGroups = ['People', 'Issue', 'Date'].filter((g) =>
+  const visibleGroups = ['People', 'Ticket', 'Date'].filter((g) =>
     filtered.some((o) => o.group === g),
   );
 
@@ -977,7 +1024,7 @@ function MoreFiltersBtn({
             <div className="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1.5">
               <Search size={12} className="text-gray-400 flex-shrink-0" />
               <input
-                value={q} onChange={(e) => setQ(e.target.value)}
+                autoFocus value={q} onChange={(e) => setQ(e.target.value)}
                 placeholder="Search filters…"
                 className="flex-1 bg-transparent text-[12px] text-gray-700 outline-none placeholder:text-gray-400"
               />
@@ -1041,8 +1088,11 @@ function YesNoFilterBtn({ value, onChange, label: baseLabel, yesLabel, noLabel }
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    // Escape closes the panel too.
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); } };
     document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
   const handleToggle = () => {
@@ -1645,6 +1695,9 @@ export default function FiltersPage() {
      click still feels instant, but long enough to collapse a rapid burst
      of clicks (multi-select, or fast typing in the search box) into one
      fetch instead of N. */
+  // Load failure is shown as an error banner (not "No tickets found"); Retry bumps retryTick.
+  const [loadError, setLoadError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const fetchIssues = useCallback(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     let cancelled = false;
@@ -1663,12 +1716,13 @@ export default function FiltersPage() {
           setTotal(tot);
           setProductCounts(productTypeCounts ?? null);
           setFacetCounts(fc ?? null);
-        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); setFacetCounts(null); } }
+          setLoadError(false);
+        } catch { if (!cancelled) { setIssues([]); setTotal(0); setProductCounts(null); setFacetCounts(null); setLoadError(true); } }
         if (!cancelled) setLoadingIssues(false);
       })();
     }, 150);
     return () => { cancelled = true; if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [buildFilterParams, page]);
+  }, [buildFilterParams, page, retryTick]);
 
   // fetchIssues returns a cancel function -- without wiring it up as this
   // effect's own cleanup, firing filter clicks in quick succession could
@@ -1756,8 +1810,11 @@ export default function FiltersPage() {
   // One row per ticket. The Assignee column holds the same single person the
   // Assignee filter matches on, so filtering it in Excel gives the app's
   // per-person counts.
+  // Inline result/error line under the toolbar (replaces window.alert).
+  const [exportMsg, setExportMsg] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const handleExport = async () => {
     setExporting(true);
+    setExportMsg(null);
     try {
       // The server returns at most 2000 rows per request, so page through
       // until everything matching is fetched (it used to stop at the first
@@ -1896,10 +1953,10 @@ export default function FiltersPage() {
       a.remove();
       URL.revokeObjectURL(url);
       if (matchedTotal > list.length) {
-        alert(`Exported the first ${list.length.toLocaleString()} of ${matchedTotal.toLocaleString()} matching issues. Narrow your filters to export everything.`);
+        setExportMsg({ kind: 'info', text: `Exported the first ${list.length.toLocaleString()} of ${matchedTotal.toLocaleString()} matching tickets. Narrow your filters to export everything.` });
       }
     } catch (e: any) {
-      alert(`Export failed${e?.message ? `: ${e.message}` : ''}. Please try again.`);
+      setExportMsg({ kind: 'error', text: `Export failed${e?.message ? `: ${e.message}` : ''}. Please try again.` });
     }
     setExporting(false);
     setExportProgress('');
@@ -1926,8 +1983,8 @@ export default function FiltersPage() {
   // shows it as a fixed column -- selecting the Updated date filter had no
   // way to actually show that value anywhere in the on-screen table.
   const TABLE_ONLY_COLUMNS: Record<string, { label: string; getValue: (issue: any) => string }> = {
-    created: { label: 'Created', getValue: (i) => i.createdAt ? new Date(i.createdAt).toLocaleDateString() : '' },
-    updated: { label: 'Updated', getValue: (i) => i.updatedAt ? new Date(i.updatedAt).toLocaleDateString() : '' },
+    created: { label: 'Created', getValue: (i) => formatDate(i.createdAt) },
+    updated: { label: 'Updated', getValue: (i) => formatDate(i.updatedAt) },
   };
   const TABLE_COLUMN_DEFS: Record<string, { label: string; getValue: (issue: any) => string }> = {
     ...TABLE_ONLY_COLUMNS,
@@ -1983,9 +2040,21 @@ export default function FiltersPage() {
     if (selStatuses.length === 0) return;
     const validNames = new Set(availableStatuses.map((s) => s.value.toLowerCase()));
     const stillValid = selStatuses.filter((s) => validNames.has(s.toLowerCase()));
-    if (stillValid.length !== selStatuses.length) setSelStatuses(stillValid);
+    if (stillValid.length !== selStatuses.length) {
+      const removed = selStatuses.filter((s) => !validNames.has(s.toLowerCase()));
+      setSelStatuses(stillValid);
+      setStatusNote(`Removed status ${removed.join(', ')} (not in this space)`);
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selSpaces]);
+
+  // Short-lived note shown next to Status when a space change drops statuses.
+  const [statusNote, setStatusNote] = useState('');
+  useEffect(() => {
+    if (!statusNote) return;
+    const t = setTimeout(() => setStatusNote(''), 5000);
+    return () => clearTimeout(t);
+  }, [statusNote]);
 
   /* load saved filters */
   const loadSavedFilters = async () => {
@@ -2058,11 +2127,20 @@ export default function FiltersPage() {
     loadSavedFilters();
   };
 
+  const [deletingFilter, setDeletingFilter] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const handleDelete = async (id: string) => {
-    await api.deleteFilter(id);
-    setDeleteConfirmId(null);
-    loadSavedFilters();
-    if (activeFilterId === id) clearAll();
+    setDeletingFilter(true);
+    setDeleteError('');
+    try {
+      await api.deleteFilter(id);
+      setDeleteConfirmId(null);
+      loadSavedFilters();
+      if (activeFilterId === id) clearAll();
+    } catch (e: any) {
+      setDeleteError(e?.message ? `Couldn't delete: ${e.message}` : "Couldn't delete this filter. Please try again.");
+    }
+    setDeletingFilter(false);
   };
 
   // What "Save filter" stores -- every field, see applyCriteria above.
@@ -2125,7 +2203,7 @@ export default function FiltersPage() {
           >
             <div className="flex items-center gap-1.5">
               <List size={14} />
-              All Work
+              All Tickets
               {activeFilter && (
                 <span className="rounded-full bg-blue-100 text-blue-600 text-[10px] font-bold px-1.5 py-0.5">Filter active</span>
               )}
@@ -2195,6 +2273,24 @@ export default function FiltersPage() {
                         ...(f.criteria?.types || []).map((v: string) => TYPE_LABELS[v] || v),
                         ...(f.criteria?.statuses || []),
                         ...(f.criteria?.priorities || []).map((v: string) => PRIORITY_LABELS[v] || v),
+                        ...(f.criteria?.text ? [`"${f.criteria.text}"`] : []),
+                        ...(f.criteria?.createdRange ? [`Created: ${decodeDateLabel(f.criteria.createdRange)}`] : []),
+                        ...(f.criteria?.updatedRange ? [`Updated: ${decodeDateLabel(f.criteria.updatedRange)}`] : []),
+                        ...(f.criteria?.workedRange ? [`Worked: ${decodeDateLabel(f.criteria.workedRange)}`] : []),
+                        ...(f.criteria?.dueDateRange ? [`Due: ${decodeDateLabel(f.criteria.dueDateRange)}`] : []),
+                        ...(f.criteria?.resolvedRange ? [`Resolved: ${decodeDateLabel(f.criteria.resolvedRange)}`] : []),
+                        ...(f.criteria?.reopenedRange ? [`Reopened: ${decodeDateLabel(f.criteria.reopenedRange)}`] : []),
+                        ...(f.criteria?.slaBreached ? [f.criteria.slaBreached === 'yes' ? 'SLA Breached' : 'SLA Not Breached'] : []),
+                        ...(f.criteria?.department ? [f.criteria.department] : []),
+                        ...(f.criteria?.productType || []),
+                        ...(f.criteria?.productionTicket || []),
+                        ...(f.criteria?.combination ? [f.criteria.combination] : []),
+                        ...(f.criteria?.customerName || []),
+                        ...(f.criteria?.clientName || []),
+                        ...(f.criteria?.projectManager || []).map((v: string) => memberName(v)),
+                        ...(f.criteria?.projectPool ? [f.criteria.projectPool] : []),
+                        ...(f.criteria?.infraIssueType || []),
+                        ...(f.criteria?.ticketCategory || []),
                       ].filter(Boolean);
                       const ownerInitials = ((f as any).ownerName || 'U')
                         .split(' ').slice(0, 2).map((p: string) => p[0] || '').join('').toUpperCase();
@@ -2254,12 +2350,12 @@ export default function FiltersPage() {
                             ) : (
                               <div className="flex flex-wrap gap-1">
                                 {chips.slice(0, 5).map((c, i) => (
-                                  <span key={i} className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[10.5px] text-gray-600">
+                                  <span key={i} title={c} className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[10.5px] text-gray-600">
                                     {c}
                                   </span>
                                 ))}
                                 {chips.length > 5 && (
-                                  <span className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[10.5px] text-gray-400">
+                                  <span title={chips.slice(5).join(', ')} className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[10.5px] text-gray-400">
                                     +{chips.length - 5}
                                   </span>
                                 )}
@@ -2279,7 +2375,9 @@ export default function FiltersPage() {
                             <div className="relative">
                               <button
                                 onClick={(e) => { e.stopPropagation(); setMenuId(menuId === f.id ? null : f.id); }}
-                                className="opacity-0 group-hover:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-gray-200 transition-all"
+                                aria-label="Filter actions"
+                                title="Filter actions"
+                                className="opacity-40 group-hover:opacity-100 focus:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-gray-200 transition-all"
                               >
                                 <MoreHorizontal size={14} />
                               </button>
@@ -2343,7 +2441,7 @@ export default function FiltersPage() {
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Search work…"
+              placeholder="Search tickets…"
               className="flex-1 bg-transparent text-[12.5px] text-gray-800 outline-none placeholder:text-gray-400"
             />
             {text && <button onClick={() => setText('')}><X size={12} className="text-gray-400 hover:text-gray-600" /></button>}
@@ -2358,6 +2456,7 @@ export default function FiltersPage() {
           />
           <DropBtn label="Ticket Type" options={ISSUE_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] || t }))} counts={facetCounts?.type} selected={selTypes} onChange={setSelTypes} />
           <DropBtn label="Status" options={availableStatuses} selected={selStatuses} onChange={setSelStatuses} />
+          {statusNote && <span role="status" className="text-[11.5px] text-amber-700">{statusNote}</span>}
 
           {/* SLA Breached filter */}
           <YesNoFilterBtn value={selBreached} onChange={setSelBreached} label="SLA Breached" yesLabel="Yes — Breached" noLabel="No — Not Breached" />
@@ -2372,6 +2471,7 @@ export default function FiltersPage() {
             )}
             <DropBtn
               label="Columns"
+              summary={false}
               options={columnsDropdownOptions}
               selected={columnsDropdownSelected}
               onChange={handleColumnsDropdownChange}
@@ -2390,19 +2490,45 @@ export default function FiltersPage() {
                 <Download size={13} /> {exporting ? `Exporting… ${exportProgress}` : 'Export'}
               </button>
             )}
-            <button
-              onClick={() => { setEditingFilter(null); setShowSaveModal(true); }}
-              className="flex items-center gap-1.5 rounded border border-blue-500 px-3 py-1.5 text-[12.5px] font-medium text-blue-600 hover:bg-blue-50 transition-colors whitespace-nowrap"
-            >
-              <Bookmark size={13} /> Save filter
-            </button>
+            {/* A loaded filter you own can be updated in place or saved as a copy. */}
+            {activeFilter && activeFilter.ownerId === user?.id ? (
+              <>
+                <button
+                  onClick={() => { setEditingFilter(activeFilter); setShowSaveModal(true); }}
+                  title={`Update '${activeFilter.name}' with the current filters`}
+                  className="flex items-center gap-1.5 rounded border border-blue-500 px-3 py-1.5 text-[12.5px] font-medium text-blue-600 hover:bg-blue-50 transition-colors whitespace-nowrap"
+                >
+                  <Bookmark size={13} /> Update &apos;{truncLabel(activeFilter.name)}&apos;
+                </button>
+                <button
+                  onClick={() => { setEditingFilter(null); setShowSaveModal(true); }}
+                  className="flex items-center gap-1.5 rounded border border-gray-300 px-3 py-1.5 text-[12.5px] font-medium text-gray-600 hover:bg-gray-50 transition-colors whitespace-nowrap"
+                >
+                  Save as new
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => { setEditingFilter(null); setShowSaveModal(true); }}
+                className="flex items-center gap-1.5 rounded border border-blue-500 px-3 py-1.5 text-[12.5px] font-medium text-blue-600 hover:bg-blue-50 transition-colors whitespace-nowrap"
+              >
+                <Bookmark size={13} /> Save filter
+              </button>
+            )}
           </div>
         </div>
+
+        {exportMsg && (
+          <div className={cn('flex items-center gap-3 border-b px-4 py-2 text-[12.5px]', exportMsg.kind === 'error' ? 'border-red-100 bg-red-50 text-red-700' : 'border-blue-100 bg-blue-50 text-blue-800')}>
+            <span className="flex-1">{exportMsg.text}</span>
+            <button onClick={() => setExportMsg(null)} title="Dismiss" aria-label="Dismiss" className="p-1 opacity-60 hover:opacity-100"><X size={12} /></button>
+          </div>
+        )}
 
         {/* Row 2: active extra filters (only shown when extras are added) */}
         {activeExtras.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 bg-gray-50 border-b border-gray-100">
-            <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide mr-1">Active filters:</span>
+            <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide mr-1">More filters:</span>
 
             {activeExtras.includes('reporter') && (
               <div className="flex items-center gap-1">
@@ -2412,7 +2538,7 @@ export default function FiltersPage() {
                   selected={selReporters}
                   onChange={setSelReporters}
                 />
-                <button onClick={() => toggleExtra('reporter')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
+                <button onClick={() => toggleExtra('reporter')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
                   <X size={11} />
                 </button>
               </div>
@@ -2425,7 +2551,7 @@ export default function FiltersPage() {
                   selected={selPriorities}
                   onChange={setSelPriorities}
                 />
-                <button onClick={() => toggleExtra('priority')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
+                <button onClick={() => toggleExtra('priority')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
                   <X size={11} />
                 </button>
               </div>
@@ -2433,7 +2559,7 @@ export default function FiltersPage() {
             {activeExtras.includes('department') && (
               <div className="flex items-center gap-1">
                 <TextFilterBtn label="Department" value={selDepartment} onChange={setSelDepartment} />
-                <button onClick={() => toggleExtra('department')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('department')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('productType') && (
@@ -2444,7 +2570,7 @@ export default function FiltersPage() {
                   selected={selProductType}
                   onChange={setSelProductType}
                 />
-                <button onClick={() => toggleExtra('productType')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('productType')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('productionTicket') && (
@@ -2455,13 +2581,13 @@ export default function FiltersPage() {
                   selected={selProductionTicket}
                   onChange={setSelProductionTicket}
                 />
-                <button onClick={() => toggleExtra('productionTicket')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('productionTicket')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('combination') && (
               <div className="flex items-center gap-1">
                 <TextFilterBtn label="Combination" value={selCombination} onChange={setSelCombination} />
-                <button onClick={() => toggleExtra('combination')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('combination')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('customerName') && (
@@ -2472,7 +2598,7 @@ export default function FiltersPage() {
                   selected={selCustomerName}
                   onChange={setSelCustomerName}
                 />
-                <button onClick={() => toggleExtra('customerName')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('customerName')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('clientName') && (
@@ -2483,13 +2609,13 @@ export default function FiltersPage() {
                   selected={selClientName}
                   onChange={setSelClientName}
                 />
-                <button onClick={() => toggleExtra('clientName')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('clientName')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('projectPool') && (
               <div className="flex items-center gap-1">
                 <TextFilterBtn label="Project Pool" value={selProjectPool} onChange={setSelProjectPool} />
-                <button onClick={() => toggleExtra('projectPool')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('projectPool')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('infraIssueType') && (
@@ -2501,7 +2627,7 @@ export default function FiltersPage() {
                   selected={selInfraIssueType}
                   onChange={setSelInfraIssueType}
                 />
-                <button onClick={() => toggleExtra('infraIssueType')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('infraIssueType')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('ticketCategory') && (
@@ -2512,7 +2638,7 @@ export default function FiltersPage() {
                   selected={selTicketCategory}
                   onChange={setSelTicketCategory}
                 />
-                <button onClick={() => toggleExtra('ticketCategory')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('ticketCategory')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('projectManager') && (
@@ -2523,7 +2649,7 @@ export default function FiltersPage() {
                   selected={selProjectManager}
                   onChange={setSelProjectManager}
                 />
-                <button onClick={() => toggleExtra('projectManager')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('projectManager')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('created') && (
@@ -2533,7 +2659,7 @@ export default function FiltersPage() {
                   selected={selCreated}
                   onChange={setSelCreated}
                 />
-                <button onClick={() => toggleExtra('created')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
+                <button onClick={() => toggleExtra('created')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors">
                   <X size={11} />
                 </button>
               </div>
@@ -2541,31 +2667,31 @@ export default function FiltersPage() {
             {activeExtras.includes('updated') && (
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Updated" selected={selUpdated} onChange={setSelUpdated} />
-                <button onClick={() => toggleExtra('updated')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('updated')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('worked') && (
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Worked" selected={selWorked} onChange={setSelWorked} />
-                <button onClick={() => toggleExtra('worked')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors" title="Who actually did the work in that queue, not just who currently owns it -- requires a Queue and an Assignee selected."><X size={11} /></button>
+                <button onClick={() => toggleExtra('worked')} aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors" title="Remove filter. Who actually did the work in that queue, not just who currently owns it -- requires a Queue and an Assignee selected."><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('dueDate') && (
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Due Date" selected={selDueDate} onChange={setSelDueDate} />
-                <button onClick={() => toggleExtra('dueDate')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('dueDate')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('resolved') && (
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Resolved date" selected={selResolved} onChange={setSelResolved} />
-                <button onClick={() => toggleExtra('resolved')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('resolved')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
             {activeExtras.includes('reopened') && (
               <div className="flex items-center gap-1">
                 <DateDropBtn label="Reopened date" selected={selReopened} onChange={setSelReopened} />
-                <button onClick={() => toggleExtra('reopened')} className="rounded border border-gray-300 bg-white p-1 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
+                <button onClick={() => toggleExtra('reopened')} title="Remove filter" aria-label="Remove filter" className="rounded border border-gray-300 bg-white p-1.5 text-gray-400 hover:text-red-500 hover:border-red-300 transition-colors"><X size={11} /></button>
               </div>
             )}
           </div>
@@ -2637,8 +2763,12 @@ export default function FiltersPage() {
         <div className="flex items-center justify-between border-b border-gray-200 bg-gray-50 px-5 py-2.5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <p className="text-[12.5px] font-semibold text-gray-600">
-              {loadingIssues ? 'Loading…' : `${total.toLocaleString()} issue${total !== 1 ? 's' : ''}`}
+              {loadingIssues ? 'Loading…' : loadError ? '' : `${total.toLocaleString()} ticket${total !== 1 ? 's' : ''}`}
             </p>
+            {/* Backend order: status category (open first), then created date desc. */}
+            {!loadingIssues && !loadError && total > 1 && (
+              <span className="text-[11.5px] text-gray-400">Open first · newest first</span>
+            )}
             {/* Content / Message / Email / Multiple always show; Other and
                 No product type only when there are any, so the numbers
                 always add up to the total. Clickable -- filters down to
@@ -2691,12 +2821,19 @@ export default function FiltersPage() {
           // collapsing the page, and only the "Loading…" label up in the
           // header changes.
           <DotLoader className="py-20" />
+        ) : loadError && issues.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 text-center">
+            <div className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+              <span>{"Couldn't load tickets."}</span>
+              <button onClick={() => setRetryTick((n) => n + 1)} className="font-semibold underline hover:no-underline">Retry</button>
+            </div>
+          </div>
         ) : issues.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <Filter size={36} className="mb-3 text-gray-300" />
-            <p className="text-[14px] font-semibold text-gray-600">No issues found</p>
+            <p className="text-[14px] font-semibold text-gray-600">No tickets found</p>
             <p className="text-[13px] text-gray-400 mt-1">
-              {hasCriteria ? 'Try adjusting your filters' : 'No issues available'}
+              {hasCriteria ? 'Try adjusting your filters' : 'No tickets available'}
             </p>
           </div>
         ) : (
@@ -2735,7 +2872,7 @@ export default function FiltersPage() {
                     below already truncates with an ellipsis, so this only
                     trades off how much of a long title shows before
                     truncating, not readability of what does fit. */}
-                <th className="bg-gray-50 px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-[220px] border-r border-gray-200">Work</th>
+                <th className="bg-gray-50 px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-[220px] border-r border-gray-200">Ticket</th>
                 {tableExtraCols.map((id) => (
                   <th key={id} className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-32">
                     {TABLE_COLUMN_DEFS[id].label}
@@ -2771,7 +2908,7 @@ export default function FiltersPage() {
                     Assignee
                   </th>
                 )}
-                {visibleStaticCols.includes('reportedBy') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-36">Reported By</th>}
+                {visibleStaticCols.includes('reportedBy') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-36">Reporter</th>}
                 {visibleStaticCols.includes('status') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-28">Status</th>}
                 {visibleStaticCols.includes('priority') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-16">Priority</th>}
                 {visibleStaticCols.includes('slaBreached') && <th className="px-2 py-2.5 text-left text-[10.5px] font-semibold uppercase tracking-wide w-20">SLA Breached</th>}
@@ -2825,6 +2962,7 @@ export default function FiltersPage() {
                   <td className="bg-white group-hover:bg-gray-50 transition-colors px-2 py-2.5 border-r border-gray-100">
                     <Link
                       href={issueHref}
+                      title={issue.summary}
                       className="block truncate text-[13px] text-gray-900 hover:text-blue-600 transition-colors"
                     >
                       {issue.summary}
@@ -3102,16 +3240,21 @@ export default function FiltersPage() {
       {deleteConfirmId && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40">
           <div className="w-[360px] rounded-xl bg-white p-6 shadow-2xl">
-            <h3 className="text-[15px] font-semibold text-gray-900 mb-2">Delete filter</h3>
-            <p className="text-[13px] text-gray-500 mb-5">Are you sure? This cannot be undone.</p>
+            <h3 className="text-[15px] font-semibold text-gray-900 mb-2">
+              Delete filter &apos;{savedFilters.find((f) => f.id === deleteConfirmId)?.name || 'this filter'}&apos;?
+            </h3>
+            <p className="text-[13px] text-gray-500 mb-5">This cannot be undone.</p>
+            {deleteError && (
+              <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700">{deleteError}</div>
+            )}
             <div className="flex justify-end gap-3">
-              <button onClick={() => setDeleteConfirmId(null)}
-                className="rounded-md border border-gray-300 px-4 py-1.5 text-[12.5px] font-medium text-gray-700 hover:bg-gray-50">
+              <button onClick={() => { setDeleteConfirmId(null); setDeleteError(''); }} disabled={deletingFilter}
+                className="rounded-md border border-gray-300 px-4 py-1.5 text-[12.5px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
                 Cancel
               </button>
-              <button onClick={() => handleDelete(deleteConfirmId)}
-                className="rounded-md bg-red-600 px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-red-700">
-                Delete
+              <button onClick={() => handleDelete(deleteConfirmId)} disabled={deletingFilter}
+                className="rounded-md bg-red-600 px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-red-700 disabled:opacity-60">
+                {deletingFilter ? 'Deleting…' : 'Delete'}
               </button>
             </div>
           </div>

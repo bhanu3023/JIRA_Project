@@ -10,15 +10,23 @@ import Link from 'next/link';
 import { startOfMonth, endOfMonth, eachDayOfInterval, format, addMonths, subMonths, isSameMonth, isToday, isSameDay } from 'date-fns';
 
 export default function CalendarPage() {
-  const { issues, loadIssues, spaces } = useStore(
+  const { issues, loadIssues, spaces, loading } = useStore(
     useShallow((s) => ({
       issues: s.issues,
       loadIssues: s.loadIssues,
       spaces: s.spaces,
+      loading: s.loading,
     })),
   );
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedSpace, setSelectedSpace] = useState('');
+  // Days whose "+N more" was clicked -- show all of that day's tickets.
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
+  const toggleDay = (k: string) => setExpandedDays(prev => {
+    const next = new Set(prev);
+    if (next.has(k)) next.delete(k); else next.add(k);
+    return next;
+  });
 
   useEffect(() => {
     loadIssues(selectedSpace ? { spaceKey: selectedSpace } : {});
@@ -45,6 +53,9 @@ export default function CalendarPage() {
   const getIssuesForDay = (day: Date) =>
     issues.filter(i => i.dueDate && isSameDay(new Date(i.dueDate), day));
 
+  // Timeline is scoped to the month being viewed.
+  const monthDue = issues.filter(i => i.dueDate && isSameMonth(new Date(i.dueDate), currentMonth));
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -55,14 +66,17 @@ export default function CalendarPage() {
             {spaces.map(s => <option key={s.id} value={s.key}>{s.name}</option>)}
           </select>
           <div className="flex items-center gap-2">
-            <button onClick={() => setCurrentMonth(m => subMonths(m, 1))} className="p-1.5 hover:bg-gray-100 rounded"><ChevronLeft size={18} /></button>
+            <button onClick={() => setCurrentMonth(new Date())} className="px-2 py-1 text-sm border border-gray-200 hover:bg-gray-100 rounded">Today</button>
+            <button onClick={() => setCurrentMonth(m => subMonths(m, 1))} aria-label="Previous month" title="Previous month" className="p-1.5 hover:bg-gray-100 rounded"><ChevronLeft size={18} /></button>
             <span className="font-semibold text-lg w-40 text-center">{format(currentMonth, 'MMMM yyyy')}</span>
-            <button onClick={() => setCurrentMonth(m => addMonths(m, 1))} className="p-1.5 hover:bg-gray-100 rounded"><ChevronRight size={18} /></button>
+            <button onClick={() => setCurrentMonth(m => addMonths(m, 1))} aria-label="Next month" title="Next month" className="p-1.5 hover:bg-gray-100 rounded"><ChevronRight size={18} /></button>
           </div>
         </div>
       </div>
 
-      <div className="card overflow-hidden">
+      {loading && <p className="text-sm text-gray-500">Loading tickets…</p>}
+
+      <div className={`card overflow-hidden ${loading ? 'opacity-60' : ''}`}>
         {/* Day Headers */}
         <div className="grid grid-cols-7 bg-gray-50 border-b border-gray-200">
           {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => (
@@ -75,20 +89,27 @@ export default function CalendarPage() {
           {days.map((day, i) => {
             const dayIssues = getIssuesForDay(day);
             const isCurrentMonth = isSameMonth(day, currentMonth);
+            const dayKey = format(day, 'yyyy-MM-dd');
+            const expanded = expandedDays.has(dayKey);
             return (
               <div key={i} className={`min-h-[100px] border-b border-r border-gray-100 p-1 ${!isCurrentMonth ? 'bg-gray-50' : ''}`}>
                 <div className={`text-xs font-medium mb-1 w-6 h-6 flex items-center justify-center rounded-full ${isToday(day) ? 'bg-blue-600 text-white' : isCurrentMonth ? 'text-gray-700' : 'text-gray-400'}`}>
                   {format(day, 'd')}
                 </div>
                 <div className="space-y-0.5">
-                  {dayIssues.slice(0, 3).map(issue => (
+                  {(expanded ? dayIssues : dayIssues.slice(0, 3)).map(issue => (
                     <Link key={issue.id} href={`/issues/${issue.cfKey ?? issue.key}`}
+                      title={issue.summary}
                       className="block text-[10px] px-1.5 py-0.5 rounded truncate hover:opacity-80"
                       style={{ backgroundColor: priorityColors[issue.priority] + '20', color: priorityColors[issue.priority], borderLeft: `2px solid ${priorityColors[issue.priority]}` }}>
                       <IssueTypeIcon type={issue.type || 'task'} size={12} /> {issue.cfKey ?? issue.key} {issue.summary}
                     </Link>
                   ))}
-                  {dayIssues.length > 3 && <span className="text-[10px] text-gray-400 px-1">+{dayIssues.length - 3} more</span>}
+                  {dayIssues.length > 3 && (
+                    <button type="button" onClick={() => toggleDay(dayKey)} className="text-[10px] text-gray-400 hover:text-blue-600 px-1">
+                      {expanded ? 'Show less' : `+${dayIssues.length - 3} more`}
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -100,7 +121,7 @@ export default function CalendarPage() {
       <div className="card p-4">
         <h2 className="text-lg font-semibold mb-4">Timeline</h2>
         <div className="space-y-1">
-          {issues.filter(i => i.dueDate).slice(0, 20).map(issue => {
+          {monthDue.slice(0, 20).map(issue => {
             const created = new Date(issue.createdAt).getTime();
             const due = new Date(issue.dueDate!).getTime();
             const now = Date.now();
@@ -113,7 +134,7 @@ export default function CalendarPage() {
             return (
               <div key={issue.id} className="flex items-center gap-3 py-1.5">
                 <Link href={`/issues/${issue.cfKey ?? issue.key}`} className="text-xs text-blue-600 w-20 truncate hover:underline">{issue.cfKey ?? issue.key}</Link>
-                <span className="text-xs text-gray-600 w-40 truncate">{issue.summary}</span>
+                <span className="text-xs text-gray-600 w-40 truncate" title={issue.summary}>{issue.summary}</span>
                 <div className="flex-1 h-5 bg-gray-100 rounded relative">
                   <div className={`absolute h-full rounded ${isOverdue ? 'bg-red-400' : 'bg-blue-400'}`}
                     style={{ left: `${left}%`, width: `${width}%`, minWidth: '8px' }} />
@@ -122,7 +143,8 @@ export default function CalendarPage() {
               </div>
             );
           })}
-          {issues.filter(i => i.dueDate).length === 0 && <p className="text-center text-gray-500 py-4">No issues with due dates</p>}
+          {!loading && monthDue.length === 0 && <p className="text-center text-gray-500 py-4">No tickets due in {format(currentMonth, 'MMMM yyyy')}</p>}
+          {monthDue.length > 20 && <p className="text-xs text-gray-400 pt-2">Showing 20 of {monthDue.length} tickets due this month</p>}
         </div>
       </div>
     </div>

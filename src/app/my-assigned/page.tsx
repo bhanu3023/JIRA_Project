@@ -36,7 +36,7 @@ function IssueTable({ issues }: { issues: Issue[] }) {
   if (issues.length === 0) {
     return (
       <p className="border-t border-gray-200 bg-gray-50 px-6 py-8 text-sm text-gray-500">
-        No issues in this group.
+        No tickets in this group.
       </p>
     );
   }
@@ -50,7 +50,7 @@ function IssueTable({ issues }: { issues: Issue[] }) {
             <th className="px-4 py-3 font-sans text-[10px] font-semibold uppercase tracking-wide">Summary</th>
             <th className="w-24 px-4 py-3 font-sans text-[10px] font-semibold uppercase tracking-wide">Space</th>
             <th className="w-36 px-4 py-3 font-sans text-[10px] font-semibold uppercase tracking-wide">Status</th>
-            <th className="w-12 px-4 py-3 text-center font-sans text-[10px] font-semibold uppercase tracking-wide">P</th>
+            <th className="w-12 px-4 py-3 text-center font-sans text-[10px] font-semibold uppercase tracking-wide">Priority</th>
             <th className="w-32 px-4 py-3 font-sans text-[10px] font-semibold uppercase tracking-wide">Updated</th>
           </tr>
         </thead>
@@ -80,6 +80,7 @@ function IssueTable({ issues }: { issues: Issue[] }) {
                 <td className="max-w-md px-4 py-3 align-middle">
                   <Link
                     href={`/issues/${issue.cfKey ?? issue.key}`}
+                    title={issue.summary}
                     className="text-[14px] leading-snug text-gray-900 hover:text-jira-dark"
                   >
                     {issue.summary}
@@ -87,7 +88,7 @@ function IssueTable({ issues }: { issues: Issue[] }) {
                 </td>
                 <td className="px-4 py-3 align-middle">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
-                    {issue.spaceKey}
+                    {(issue as any).spaceName || issue.spaceKey}
                   </span>
                 </td>
                 <td className="px-4 py-3 align-middle">
@@ -113,6 +114,8 @@ export default function MyAssignedPage() {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // Server-side total, so we can say "first 100 of N" when the list is capped.
+  const [total, setTotal] = useState(0);
 
   const isPrivileged = PRIVILEGED_ROLES.includes(user?.role || '');
 
@@ -123,22 +126,24 @@ export default function MyAssignedPage() {
       setError('');
       try {
         if (isPrivileged) {
-          const data = await api.getIssues({ limit: '100' });
+          const data = await api.getIssues({ limit: '100', excludeDone: 'true' });
           const assigned = data.issues.filter((i) => i.assignee);
-          if (!cancelled) setIssues(assigned);
+          if (!cancelled) { setIssues(assigned); setTotal(data.total ?? data.issues.length); }
         } else if (user?.id) {
           // assigneeStrict: this page means strictly "currently assigned to
           // me", not "ever worked on by me" -- same fix as the dashboard's
           // "My Assigned Tickets" widget, same underlying bug (the backend's
           // worked-on-history broadening, correct for Filters, was leaking
           // into every plain Assignee-filtered call including this one).
-          const data = await api.getIssues({ assignee: user.id, limit: '100', assigneeStrict: 'true' });
-          if (!cancelled) setIssues(data.issues);
+          // excludeDone: match the dashboard's "My Assigned" tab (open tickets only).
+          const data = await api.getIssues({ assignee: user.id, limit: '100', assigneeStrict: 'true', excludeDone: 'true' });
+          if (!cancelled) { setIssues(data.issues); setTotal(data.total ?? data.issues.length); }
         } else if (!cancelled) {
           setIssues([]);
+          setTotal(0);
         }
       } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load issues');
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load tickets');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -169,12 +174,15 @@ export default function MyAssignedPage() {
   return (
     <div className="mx-auto max-w-[1180px] space-y-6 pb-12">
       <header>
-        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-blue-600">My work</p>
-        <h1 className="text-2xl font-bold text-jira-dark md:text-3xl">My Assigned Tickets</h1>
+        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-blue-600">My tickets</p>
+        <h1 className="text-2xl font-bold text-jira-dark md:text-3xl">{isPrivileged ? 'Assigned Tickets (all users)' : 'My Assigned Tickets'}</h1>
         <p className="mt-2 max-w-2xl text-sm text-gray-600">
           {isPrivileged
-            ? 'Issues with an assignee, grouped by assignee.'
-            : 'Issues currently assigned to you.'}
+            ? 'Open tickets with an assignee, grouped by assignee.'
+            : 'Open tickets currently assigned to you.'}
+          {!loading && total > 100 && (
+            <span className="ml-1 text-gray-500">Showing the first 100 of {total.toLocaleString()} — use Filters to see all.</span>
+          )}
         </p>
       </header>
 
@@ -188,7 +196,7 @@ export default function MyAssignedPage() {
         <div className="rounded-lg border border-gray-200 bg-white px-8 py-14 text-center shadow-sm">
           <p className="text-xl font-semibold text-jira-dark">No assigned tickets</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-gray-500">
-            When issues are assigned, they will appear here.
+            When tickets are assigned, they will appear here.
           </p>
         </div>
       ) : (
