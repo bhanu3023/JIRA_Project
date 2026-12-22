@@ -460,12 +460,17 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   // "Pre-Sales Team", "Presales" etc. all count.
   const deptLetters = form.department.toLowerCase().replace(/[^a-z]/g, '');
   const isPresalesForm = deptLetters === 'presales' || deptLetters === 'presalesteam';
-  const skipsProjectManager = isPresalesForm || ['qa', 'infra'].includes(form.department.trim().toLowerCase());
+  // AI queue: Combination, Product Type, Project Pool, Project Manager and
+  // Ticket Category are all optional, by request.
+  const isAIForm = deptLetters === 'ai' || deptLetters === 'aiteam';
+  const skipsProjectManager = isPresalesForm || isAIForm || ['qa', 'infra'].includes(form.department.trim().toLowerCase());
   // Infra keeps Combination, Product Type, and Project Pool on the form
   // (still useful data to capture when known) but, unlike every other
   // migration-style department, never requires them to create a ticket --
   // by request.
   const skipsInfraOptionalFields = form.department.trim().toLowerCase() === 'infra';
+  // Combination / Product Type / Project Pool optional: Infra and AI.
+  const migrationFieldsOptional = skipsInfraOptionalFields || isAIForm;
   // IT Administration's own board never requires Infra Issue Type -- by
   // request. Every other board keeps it required when department is Infra.
   const isITAdminBoard = selectedSpaceKey.toUpperCase() === 'IA';
@@ -476,7 +481,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
   const ticketCategoryRequired = !OPTIONAL_TICKET_CATEGORY_SPACE_KEYS.has(selectedSpaceKey.toUpperCase())
     && form.department.trim().toLowerCase() !== 'qa'
     // Pre-Sales-Team picks a Work Type instead -- Ticket Category is optional there, by request.
-    && !isPresalesForm;
+    && !isPresalesForm && !isAIForm;
   const showMigrationFields = !NON_MIGRATION_SPACE_KEYS.has(selectedSpaceKey.toUpperCase());
 
   // Narrow the Status dropdown to the selected queue's own status list, same
@@ -568,10 +573,10 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
     // Only require a queue when this space actually has queues to pick from
     const missingQueue          = queueOptions.length > 0 && !form.department;
     const missingTicketCategory = ticketCategoryRequired && !form.ticketCategory;
-    const missingCombination    = showMigrationFields && !skipsInfraOptionalFields && form.combination.length === 0;
-    const missingProductType    = showMigrationFields && !skipsInfraOptionalFields && form.productType.length === 0;
+    const missingCombination    = showMigrationFields && !migrationFieldsOptional && form.combination.length === 0;
+    const missingProductType    = showMigrationFields && !migrationFieldsOptional && form.productType.length === 0;
     const missingProjectManager = showMigrationFields && form.projectManager.length === 0 && !skipsProjectManager;
-    const missingProjectPool    = showMigrationFields && !skipsInfraOptionalFields && !form.projectPool.trim();
+    const missingProjectPool    = showMigrationFields && !migrationFieldsOptional && !form.projectPool.trim();
     const missingInfraIssueType = skipsInfraOptionalFields && !isITAdminBoard && !form.infraIssueType.trim();
     const missingCustomFields = createIssueFields.filter((cf: any) => cf.required && !String(customFieldValues[cf.id] || '').trim());
 
@@ -874,7 +879,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                 {/* Combination */}
                 <div className="mb-4">
                   <label className="block text-[13px] font-semibold text-gray-700 mb-1.5">
-                    Combination {!skipsInfraOptionalFields && <span className="text-red-500">*</span>}
+                    Combination {!migrationFieldsOptional && <span className="text-red-500">*</span>}
                   </label>
                   <div className={combinationError ? 'rounded-lg ring-2 ring-red-300' : ''}>
                     <MultiSelectDropdown
@@ -895,7 +900,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                 {/* Product Type */}
                 <div className="mb-4">
                   <label className="block text-[13px] font-semibold text-gray-700 mb-1.5">
-                    Product Type {!skipsInfraOptionalFields && <span className="text-red-500">*</span>}
+                    Product Type {!migrationFieldsOptional && <span className="text-red-500">*</span>}
                   </label>
                   <div className={productTypeError ? 'rounded-lg ring-2 ring-red-300' : ''}>
                     <MultiSelectDropdown
@@ -931,7 +936,7 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
                 {/* Project Pool */}
                 <div className="mb-4">
                   <label className="block text-[13px] font-semibold text-gray-700 mb-1.5">
-                    Project Pool {!skipsInfraOptionalFields && <span className="text-red-500">*</span>}
+                    Project Pool {!migrationFieldsOptional && <span className="text-red-500">*</span>}
                   </label>
                   <select
                     value={form.projectPool}
