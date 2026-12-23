@@ -41,7 +41,11 @@ function cleanNode(node: Element, opts: DisplayOptions) {
   for (const child of Array.from(node.children)) {
     const tag = child.tagName.toLowerCase();
     // The editor's hover-only "remove image" control isn't article content.
-    if (DROP_TAGS.has(tag) || (!opts.editor && child.hasAttribute('data-rte-img-remove'))) {
+    // An editor "Uploading …" chip that got saved with a ticket/comment
+    // (e.g. 'Uploading "Screen Recording.mp4" 6%…') is never real content.
+    const isStuckUploadChip = child.hasAttribute('data-rte-upload')
+      || (tag === 'span' && /^Uploading\s+(".*"|pasted image)(\s*\d{1,3}%)?\s*(…|\.\.\.)?$/.test((child.textContent || '').trim()));
+    if (DROP_TAGS.has(tag) || isStuckUploadChip || (!opts.editor && child.hasAttribute('data-rte-img-remove'))) {
       child.remove();
       continue;
     }
