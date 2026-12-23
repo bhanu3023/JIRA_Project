@@ -40,6 +40,13 @@ html.dark {
     @apply antialiased;
     overflow-x: hidden;
     max-width: 100vw;
+  }
+  /* No bounce/pull-to-refresh at the page edge. On <html> only: with
+     overflow-x hidden on both html and body, body is its own scroll box,
+     and overscroll-behavior:none on body stopped the wheel from chaining
+     to the page -- so pages that scroll as a whole (/auth/login on a short
+     window) could not scroll at all. */
+  html {
     overscroll-behavior: none;
   }
 }
