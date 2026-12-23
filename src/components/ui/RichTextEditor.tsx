@@ -247,14 +247,21 @@ export default function RichTextEditor({
   // timeouts between the browser and the app. Each piece is short and is
   // retried a few times on its own if the network blips.
   const CHUNK_BYTES = 8 * 1024 * 1024;
+  // Pieces in flight at once after the first. Several parallel requests use
+  // the connection far better than one-at-a-time (each waits a full round
+  // trip, and the web server limits how much one request may have in flight).
+  const PARALLEL_CHUNKS = 4;
   const uploadFileChunked = async (file: File, onProgress?: (pct: number) => void): Promise<{ url: string } | null> => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('jira_token') : null;
     let uploadId = '';
-    for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
+    let failed = false;
+    let doneData: any = null;
+    let sentBytes = 0;
+    const sendPiece = async (offset: number): Promise<boolean> => {
       const piece = file.slice(offset, Math.min(offset + CHUNK_BYTES, file.size));
       let data: any = null;
       let lastError = 'network error';
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (let attempt = 0; attempt < 4 && !failed; attempt++) {
         if (attempt) await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
         try {
           const headers: Record<string, string> = {
@@ -279,13 +286,29 @@ export default function RichTextEditor({
         }
       }
       if (!data) {
-        warn(`Failed to upload "${file.name}": ${lastError}`);
-        return null;
+        if (!failed) warn(`Failed to upload "${file.name}": ${lastError}`);
+        failed = true;
+        return false;
       }
       uploadId = data.uploadId;
-      onProgress?.(Math.round(((offset + piece.size) / file.size) * 100));
-      if (data.done) return data;
-    }
+      sentBytes += piece.size;
+      onProgress?.(Math.round((sentBytes / file.size) * 100));
+      if (data.done) doneData = data;
+      return true;
+    };
+    // First piece alone: its reply carries the upload id the others need.
+    if (!(await sendPiece(0))) return null;
+    const offsets: number[] = [];
+    for (let o = CHUNK_BYTES; o < file.size; o += CHUNK_BYTES) offsets.push(o);
+    const worker = async () => {
+      while (!failed && offsets.length) {
+        const o = offsets.shift()!;
+        if (!(await sendPiece(o))) return;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, offsets.length) }, worker));
+    if (failed) return null;
+    if (doneData) return doneData;
     warn(`Failed to upload "${file.name}": the server did not confirm the whole file`);
     return null;
   };

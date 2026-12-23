@@ -7983,6 +7983,9 @@ async function _handleJiraPgApi(
         uploadId = rid();
         const dir = nodePath.join(process.cwd(), 'uploads', 'tmp', uploadId);
         await mkdir(dir, { recursive: true });
+        // Create the file up front: pieces after the first are sent in
+        // parallel and can arrive in any order, so every write is 'r+'.
+        await (await open(nodePath.join(dir, safeName), 'w')).close();
         entry = { userId, dir, safeName, size, received: new Set<number>(), bytes: 0, touched: now, finished: false };
         CHUNKED_UPLOADS.set(uploadId, entry);
       }
@@ -7993,7 +7996,7 @@ async function _handleJiraPgApi(
         return json({ error: 'Bad upload piece' }, 400);
       }
       // Positional write: sending the same piece twice (a retry) is harmless.
-      const fh = await open(nodePath.join(entry.dir, entry.safeName), entry.received.size ? 'r+' : 'w');
+      const fh = await open(nodePath.join(entry.dir, entry.safeName), 'r+');
       try {
         await fh.write(body, 0, body.length, offset);
       } finally {
