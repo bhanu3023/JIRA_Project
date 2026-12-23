@@ -2,13 +2,13 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ArrowRight, Users, ShieldCheck, History, Mail, MessageSquare, FileText } from 'lucide-react';
+import { Check, Lock } from 'lucide-react';
 import LoginShowcase from '@/components/auth/LoginShowcase';
 
-const FEATURES = [
-  { icon: Users,       label: 'Smart assignment', tint: '#ede9fe', color: '#7c3aed' },
-  { icon: ShieldCheck, label: 'SLA tracking',     tint: '#dcfce7', color: '#16a34a' },
-  { icon: History,     label: 'Full audit history', tint: '#e0f2fe', color: '#0284c7' },
+const POINTS = [
+  'Email, portal and agent requests land in one queue',
+  'Tickets route themselves to L1, Dev, QA, Infra or Migration',
+  'Every SLA clock visible before it breaches',
 ];
 
 // Error codes the Microsoft sign-in callback (or Microsoft itself) can send back.
@@ -33,35 +33,10 @@ function oauthErrorMessage(raw: string): string {
   return `Sign-in failed (${code}). Please try again or contact your administrator.`;
 }
 
-function greetingFor(h: number) {
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
-  return 'Good evening';
-}
-
-// Greeting + clock are client-only (null on the server render) so the
-// server's time/time zone can never cause a hydration mismatch.
-function useGreeting() {
-  const [text, setText] = useState<string | null>(null);
-  useEffect(() => {
-    const tick = () => {
-      const now = new Date();
-      const parts = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short' }).formatToParts(now);
-      const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
-      setText(`${greetingFor(now.getHours())} · ${get('hour')}:${get('minute')} ${get('timeZoneName')}`.trim());
-    };
-    tick();
-    const t = setInterval(tick, 30_000);
-    return () => clearInterval(t);
-  }, []);
-  return text;
-}
-
 function LoginContent() {
   const [loading, setLoading] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const searchParams = useSearchParams();
-  const greeting = useGreeting();
 
   useEffect(() => {
     const err = searchParams.get('oauth_error');
@@ -83,112 +58,101 @@ function LoginContent() {
   };
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[#f6f5fb] text-[#0f0b2e]">
-      {/* ── Background: lavender mesh, faint lines, outline icons ── */}
+    <div className="relative min-h-screen overflow-hidden bg-[#f8fafc] text-slate-900">
+      {/* ── Background: dotted grid + one soft blue glow ── */}
       <div className="pointer-events-none absolute inset-0" aria-hidden>
-        <div className="absolute -right-40 -top-40 h-[720px] w-[720px] rounded-full bg-[radial-gradient(circle,rgba(196,181,253,0.45)_0%,transparent_65%)]" />
-        <div className="absolute -bottom-60 right-1/4 h-[620px] w-[620px] rounded-full bg-[radial-gradient(circle,rgba(216,180,254,0.30)_0%,transparent_65%)]" />
-        <div className="absolute -left-40 bottom-0 h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(167,243,208,0.25)_0%,transparent_65%)]" />
-        <svg className="absolute inset-0 h-full w-full" preserveAspectRatio="none" viewBox="0 0 100 100">
-          <g stroke="#0f0b2e" strokeOpacity="0.06" strokeWidth="0.08" fill="none">
-            <line x1="0" y1="20" x2="36" y2="0" />
-            <line x1="49" y1="0" x2="54" y2="30" />
-            <line x1="74" y1="0" x2="100" y2="44" />
-            <line x1="0" y1="96" x2="56" y2="72" />
-            <line x1="88" y1="40" x2="100" y2="70" />
-          </g>
-        </svg>
-        <Mail className="absolute right-[27%] top-[19%] text-sky-300/60" size={28} strokeWidth={1.5} />
-        <MessageSquare className="absolute left-[46%] top-[30%] hidden text-emerald-300/60 lg:block" size={28} strokeWidth={1.5} />
-        <FileText className="absolute left-[36%] top-[92%] hidden text-pink-300/60 lg:block" size={28} strokeWidth={1.5} />
-        <FileText className="absolute left-[14%] top-[13%] text-sky-300/50" size={24} strokeWidth={1.5} />
+        <div className="absolute inset-0 opacity-60 [background-image:radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:22px_22px] [mask-image:linear-gradient(to_bottom,black,transparent_85%)]" />
+        <div className="absolute -right-32 top-24 h-[560px] w-[760px] rounded-full bg-[radial-gradient(closest-side,rgba(1,41,172,0.12),transparent)]" />
       </div>
 
       {/* ── Top bar ── */}
-      <header className="relative z-10 mx-auto flex max-w-[1720px] items-center justify-between px-6 pt-8 sm:px-10 lg:px-16">
-        <div className="flex items-center gap-4">
-          <img src="/neutara-logo.png" alt="Neutara" className="h-12 w-12 rounded-xl object-contain" />
+      <header className="relative z-10 mx-auto flex max-w-[1680px] items-center justify-between px-6 py-6 sm:px-10 lg:px-14">
+        <div className="flex items-center gap-3">
+          <img src="/neutara-logo.png" alt="Neutara" className="h-10 w-10 rounded-lg object-contain" />
           <div className="leading-tight">
-            <p className="text-[18px] font-extrabold tracking-tight text-[#2c1491]">Neutara Technologies</p>
+            <p className="text-[15px] font-bold tracking-tight text-slate-900">Neutara Technologies</p>
+            <p className="text-[12px] font-medium text-slate-400">Ticketing</p>
           </div>
-          <span className="h-9 w-px bg-gray-300" />
-          <span className="text-[18px] font-semibold text-[#0f0b2e]">Ticketing</span>
         </div>
-        <p className="hidden text-[15px] text-gray-500 sm:block">© {new Date().getFullYear()} <span className="font-semibold text-[#0f0b2e]">Neutara Technologies</span></p>
+        <div className="hidden items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 sm:flex">
+          <Lock size={13} className="text-slate-400" />
+          <span className="text-[12.5px] font-medium text-slate-500">Secured by Microsoft</span>
+        </div>
       </header>
 
       {/* ── Body ── */}
-      <main className="relative z-10 mx-auto grid max-w-[1720px] grid-cols-1 items-center gap-12 px-6 pb-12 pt-10 sm:px-10 lg:grid-cols-[1fr_1.1fr] lg:gap-16 lg:px-16 lg:pt-6">
-        {/* Left: hero + sign in */}
-        <section className="min-w-0 max-w-[680px]">
-          <div className="inline-flex min-h-[40px] items-center gap-2.5 rounded-full border border-gray-200 bg-white/80 px-4 py-2 shadow-sm backdrop-blur">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 ring-4 ring-emerald-100" />
-            <span className="text-[15px] font-medium">{greeting ?? 'Welcome back'}</span>
-          </div>
-
-          <h1 className="mt-10 font-extrabold leading-[1.02] tracking-[-0.035em] text-[44px] sm:text-[60px] xl:text-[72px]">
-            Every request.
-            <span className="block bg-gradient-to-r from-[#6d28d9] to-[#8b2be2] bg-clip-text text-transparent">One support desk.</span>
+      <main className="relative z-10 mx-auto grid max-w-[1680px] grid-cols-1 items-center gap-12 px-6 pb-14 pt-6 sm:px-10 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:min-h-[calc(100vh-176px)] lg:gap-14 lg:px-14 lg:pt-0">
+        {/* Left: copy + sign in */}
+        <section className="min-w-0 max-w-[560px]">
+          <p className="text-[13px] font-bold uppercase tracking-[0.18em] text-[#0129AC]">Support, end to end</p>
+          <h1 className="mt-5 text-[38px] font-bold leading-[1.1] tracking-[-0.025em] sm:text-[50px]">
+            From the first email<br />
+            to <span className="relative whitespace-nowrap text-[#0129AC]">resolved
+              <svg className="absolute -bottom-2 left-0 h-3 w-full" viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden>
+                <path d="M2 9 C 50 2, 150 2, 198 8" fill="none" stroke="#5BB8FF" strokeWidth="4" strokeLinecap="round" />
+              </svg>
+            </span>,<br />
+            without the chase.
           </h1>
 
-          <p className="mt-8 max-w-[600px] text-[18px] leading-relaxed text-gray-500 sm:text-[21px]">
-            Capture tickets from email, portal and agents, route them to the right queue, and keep every SLA in sight.
-          </p>
-
-          {oauthError && (
-            <div className="mt-8 flex max-w-[520px] items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
-              <span className="flex-shrink-0 text-lg text-red-500">⚠️</span>
-              <p className="text-[13px] text-red-700">
-                {oauthErrorMessage(oauthError)}
-              </p>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleMicrosoft}
-            disabled={loading}
-            className="group mt-10 flex w-full max-w-[460px] items-center gap-5 rounded-[22px] bg-gradient-to-r from-[#3b0ca3] via-[#4f1fd6] to-[#6d28f0] py-4 pl-4 pr-8 text-white shadow-[0_18px_40px_-12px_rgba(91,33,182,0.65)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_24px_50px_-12px_rgba(91,33,182,0.75)] disabled:cursor-not-allowed disabled:opacity-80 disabled:hover:translate-y-0"
-          >
-            <span className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-2xl bg-white">
-              {loading ? (
-                <svg className="h-6 w-6 animate-spin text-[#4f1fd6]" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-                </svg>
-              ) : (
-                <svg width="26" height="26" viewBox="0 0 21 21" fill="none">
-                  <rect x="1" y="1" width="9" height="9" fill="#F25022" />
-                  <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
-                  <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
-                  <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
-                </svg>
-              )}
-            </span>
-            <span className="flex-1 text-left text-[19px] font-bold sm:text-[22px]">
-              {loading ? 'Redirecting to Microsoft…' : 'Sign in with Microsoft'}
-            </span>
-            {!loading && <ArrowRight className="flex-shrink-0 transition-transform duration-200 group-hover:translate-x-1" size={26} strokeWidth={2.4} />}
-          </button>
-
-          <p className="mt-6 max-w-[600px] text-[16px] leading-relaxed text-gray-500 sm:text-[18px]">
-            Use your Neutara work account. Having trouble? Contact your administrator.
-          </p>
-
-          <div className="mt-10 flex flex-wrap gap-3">
-            {FEATURES.map(({ icon: Icon, label, tint, color }) => (
-              <div key={label} className="flex items-center gap-3 rounded-2xl border border-gray-100 bg-white/90 py-3 pl-3 pr-5 shadow-sm">
-                <span className="flex h-9 w-9 items-center justify-center rounded-full" style={{ background: tint, color }}>
-                  <Icon size={17} />
+          <ul className="mt-8 space-y-3">
+            {POINTS.map((p) => (
+              <li key={p} className="flex items-start gap-3 text-[16px] text-slate-600">
+                <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-[#0129AC]/10 text-[#0129AC]">
+                  <Check size={13} strokeWidth={3} />
                 </span>
-                <span className="text-[15px] font-semibold">{label}</span>
-              </div>
+                {p}
+              </li>
             ))}
+          </ul>
+
+          {/* Sign-in card */}
+          <div className="mt-10 rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_10px_30px_-18px_rgba(15,23,42,0.25)]">
+            <p className="text-[17px] font-bold">Sign in</p>
+            <p className="mt-1 text-[13.5px] text-slate-500">Use your Neutara work account. Having trouble? Contact your administrator.</p>
+
+            {oauthError && (
+              <div className="mt-4 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+                <span className="flex-shrink-0 text-lg text-red-500">⚠️</span>
+                <p className="text-[13px] text-red-700">{oauthErrorMessage(oauthError)}</p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleMicrosoft}
+              disabled={loading}
+              className="mt-5 flex w-full items-center justify-center gap-3 rounded-xl bg-[#0129AC] px-5 py-3.5 text-[15.5px] font-semibold text-white transition-colors duration-150 hover:bg-[#0a35c9] focus:outline-none focus-visible:ring-4 focus-visible:ring-[#0129AC]/25 disabled:cursor-not-allowed disabled:opacity-80"
+            >
+              {loading ? (
+                <>
+                  <svg className="h-5 w-5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                  </svg>
+                  Redirecting to Microsoft…
+                </>
+              ) : (
+                <>
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-white">
+                    <svg width="16" height="16" viewBox="0 0 21 21" fill="none">
+                      <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                      <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                      <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                      <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                    </svg>
+                  </span>
+                  Continue with Microsoft
+                </>
+              )}
+            </button>
           </div>
+
+          <p className="mt-6 text-[12.5px] text-slate-400">© {new Date().getFullYear()} Neutara Technologies</p>
         </section>
 
-        {/* Right: showcase (desktop only) */}
-        <section className="hidden lg:block">
+        {/* Right: live board (desktop only) */}
+        <section className="hidden min-w-0 lg:block">
           <LoginShowcase />
         </section>
       </main>
@@ -199,8 +163,8 @@ function LoginContent() {
 export default function LoginPage() {
   return (
     <Suspense fallback={
-      <div className="flex min-h-screen items-center justify-center bg-[#f6f5fb]">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-violet-100 border-t-violet-600" />
+      <div className="flex min-h-screen items-center justify-center bg-[#f8fafc]">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-100 border-t-[#0129AC]" />
       </div>
     }>
       <LoginContent />

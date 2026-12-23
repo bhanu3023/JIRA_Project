@@ -92,26 +92,12 @@ html.dark {
   background-attachment: fixed;
 }
 
-/* Login page showcase motion (src/components/auth/LoginShowcase.tsx).
-   Off entirely when the OS asks for reduced motion. */
-@keyframes loginFloatY {
-  0%, 100% { transform: translateY(0); }
-  50%      { transform: translateY(-8px); }
-}
-@keyframes loginDashFlow {
-  to { stroke-dashoffset: -20; }
-}
-@keyframes loginSpinSlow {
-  to { transform: rotate(360deg); }
-}
-@keyframes loginToastIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+/* Login page ticket board (src/components/auth/LoginShowcase.tsx): a card
+   slides in when it moves to a new column. Off for reduced motion. */
+@keyframes loginCardIn {
+  from { opacity: 0; transform: translateX(-14px) scale(0.98); }
+  to   { opacity: 1; transform: translateX(0) scale(1); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .login-float       { animation: loginFloatY 6s ease-in-out infinite; }
-  .login-float-delay { animation: loginFloatY 7s ease-in-out 1.5s infinite; }
-  .login-dash        { animation: loginDashFlow 1.2s linear infinite; }
-  .login-spin        { animation: loginSpinSlow 12s linear infinite; transform-box: fill-box; transform-origin: center; }
-  .login-toast-in    { animation: loginToastIn 0.45s ease-out both; }
+  .login-card-in { animation: loginCardIn 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 }
