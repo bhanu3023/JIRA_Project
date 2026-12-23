@@ -246,7 +246,13 @@ export default function RichTextEditor({
         let data: any = {};
         try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
         if (xhr.status < 200 || xhr.status >= 300) {
-          warn(`Failed to upload "${file.name}": ${data.error || 'Upload failed'}`);
+          // 413 from the web server (nginx) comes back as an HTML page, not
+          // JSON, so say plainly what happened instead of "Upload failed".
+          const reason = data.error
+            || (xhr.status === 413 ? `file is larger than the web server's upload limit (${formatSize(file.size)})`
+              : xhr.status === 504 || xhr.status === 502 ? 'the server timed out while receiving the file'
+              : `Upload failed (HTTP ${xhr.status})`);
+          warn(`Failed to upload "${file.name}": ${reason}`);
           resolve(null);
           return;
         }
@@ -762,7 +768,22 @@ export default function RichTextEditor({
       a.setAttribute('contenteditable', 'false');
       a.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;margin:4px 2px;text-decoration:none;color:#1e40af;font-size:12px;font-weight:500;cursor:pointer;';
       a.innerHTML = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${escapeHtml(file.name)}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
-      placeUpload(el, a);
+      // Videos a browser can play (mp4/webm/mov) get an inline player above
+      // the download chip; other formats (mkv, avi, …) keep just the chip.
+      if (/^(mp4|m4v|webm|mov|ogv)$/i.test(ext)) {
+        const frag = document.createDocumentFragment();
+        const video = document.createElement('video');
+        video.src = result.url;
+        video.controls = true;
+        video.preload = 'metadata';
+        video.setAttribute('playsinline', '');
+        video.style.cssText = 'display:block;max-width:100%;max-height:480px;border-radius:8px;background:#000;margin:4px 0;';
+        frag.appendChild(video);
+        frag.appendChild(a);
+        placeUpload(el, frag);
+      } else {
+        placeUpload(el, a);
+      }
       emit();
       endUpload();
     });
