@@ -84,7 +84,11 @@ const nextConfig = {
         ],
       },
       {
-        source: '/api/(.*)',
+        // Not /api/uploads/*: those files never change once written (each
+        // upload gets a new random folder), and the handler marks them
+        // cacheable. "no-store" here made every view of a ticket re-download
+        // its videos and images from scratch.
+        source: '/api/((?!uploads/).*)',
         headers: [
           { key: 'Cache-Control', value: 'no-store, no-cache, must-revalidate' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -112,6 +116,7 @@ const nextConfig = {
         source: '/api/uploads/(.*)',
         headers: [
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Content-Security-Policy', value: "frame-ancestors 'self';" },
         ],
       },
