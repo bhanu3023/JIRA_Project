@@ -2820,6 +2820,14 @@ async function readJson(req: NextRequest): Promise<Record<string, unknown>> {
   }
 }
 
+// In-progress chunked uploads (POST /api/uploads/chunk), keyed by upload id.
+// One app process serves all requests, so memory is enough; after a restart
+// an unfinished upload just has to be attached again.
+const CHUNKED_UPLOADS = new Map<string, {
+  userId: string; dir: string; safeName: string; size: number;
+  received: Set<number>; bytes: number; touched: number; finished: boolean;
+}>();
+
 function rid() {
   return `pg_${Math.random().toString(36).slice(2, 12)}`;
 }
@@ -7933,6 +7941,82 @@ async function _handleJiraPgApi(
   // route manifest for /public at build time, so files written there after
   // the server has started 404 even though they exist on disk. Reading the
   // file from disk on every request sidesteps that entirely.
+  // Chunked upload for big files (videos). One long request for a large
+  // video got cut off partway -- at a "random percentage" -- by the
+  // time limits between the browser and the app (Node's own 5-minute
+  // per-request limit, proxy timeouts). Each piece here is a short request,
+  // written at its own offset, so a piece that fails can simply be sent
+  // again by the editor without breaking the file.
+  //   POST /api/uploads/chunk   headers:
+  //     X-Upload-Id    (omit on the first piece; the reply carries it)
+  //     X-File-Name    URI-encoded original name (first piece)
+  //     X-File-Size    total size in bytes (first piece)
+  //     X-Chunk-Offset byte offset of this piece
+  //   reply: { uploadId, received, done, url? }
+  if (path === 'uploads/chunk' && method === 'POST') {
+    if (!userId) return json({ error: 'Unauthorized' }, 401);
+    const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024;
+    const MAX_CHUNK_BYTES = 16 * 1024 * 1024;
+    try {
+      const { mkdir, open, rm } = await import('fs/promises');
+      const nodePath = await import('path');
+      const now = Date.now();
+      // Forget uploads nobody has touched for 6 hours (and their partial files).
+      for (const [k, v] of CHUNKED_UPLOADS) {
+        if (now - v.touched > 6 * 3600_000) {
+          CHUNKED_UPLOADS.delete(k);
+          if (!v.finished) void rm(v.dir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+      let uploadId = req.headers.get('x-upload-id') || '';
+      let entry = uploadId ? CHUNKED_UPLOADS.get(uploadId) : undefined;
+      if (uploadId && (!entry || entry.userId !== userId)) {
+        return json({ error: 'Upload expired, please attach the file again' }, 410);
+      }
+      if (!entry) {
+        const size = Number(req.headers.get('x-file-size') || 0);
+        if (!Number.isFinite(size) || size <= 0) return json({ error: 'No file provided' }, 400);
+        if (size > MAX_UPLOAD_BYTES) return json({ error: 'File too large (max 2GB)' }, 413);
+        let originalName = 'file';
+        try { originalName = decodeURIComponent(req.headers.get('x-file-name') || '') || 'file'; } catch { /* keep default */ }
+        const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200) || 'file';
+        uploadId = rid();
+        const dir = nodePath.join(process.cwd(), 'uploads', 'tmp', uploadId);
+        await mkdir(dir, { recursive: true });
+        entry = { userId, dir, safeName, size, received: new Set<number>(), bytes: 0, touched: now, finished: false };
+        CHUNKED_UPLOADS.set(uploadId, entry);
+      }
+      entry.touched = now;
+      const offset = Number(req.headers.get('x-chunk-offset') || 0);
+      const body = Buffer.from(await req.arrayBuffer());
+      if (!Number.isInteger(offset) || offset < 0 || !body.length || body.length > MAX_CHUNK_BYTES || offset + body.length > entry.size) {
+        return json({ error: 'Bad upload piece' }, 400);
+      }
+      // Positional write: sending the same piece twice (a retry) is harmless.
+      const fh = await open(nodePath.join(entry.dir, entry.safeName), entry.received.size ? 'r+' : 'w');
+      try {
+        await fh.write(body, 0, body.length, offset);
+      } finally {
+        await fh.close().catch(() => {});
+      }
+      if (!entry.received.has(offset)) {
+        entry.received.add(offset);
+        entry.bytes += body.length;
+      }
+      const done = entry.bytes >= entry.size;
+      if (done) entry.finished = true;
+      return json({
+        uploadId,
+        received: entry.bytes,
+        done,
+        ...(done ? { url: `/api/uploads/tmp/${uploadId}/${entry.safeName}`, filename: entry.safeName, size: entry.size } : {}),
+      });
+    } catch (e: any) {
+      console.error('[Upload] Chunk failed:', e?.message || e);
+      return json({ error: 'Upload failed' }, 500);
+    }
+  }
+
   if (path === 'uploads' && method === 'POST') {
     if (!userId) return json({ error: 'Unauthorized' }, 401);
     const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024; // 2GB: just under the web server (Apache) LimitRequestBody

@@ -242,7 +242,56 @@ export default function RichTextEditor({
   // XHR (not fetch) so we get real upload-progress events — large files can take
   // a while purely due to network transfer time, and a static "Uploading…" with
   // no feedback looks stuck even when it's working fine.
+  // Files over CHUNK_BYTES go up in pieces (see uploads/chunk on the server):
+  // one long request for a big video was being cut off partway by the
+  // timeouts between the browser and the app. Each piece is short and is
+  // retried a few times on its own if the network blips.
+  const CHUNK_BYTES = 8 * 1024 * 1024;
+  const uploadFileChunked = async (file: File, onProgress?: (pct: number) => void): Promise<{ url: string } | null> => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('jira_token') : null;
+    let uploadId = '';
+    for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
+      const piece = file.slice(offset, Math.min(offset + CHUNK_BYTES, file.size));
+      let data: any = null;
+      let lastError = 'network error';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+        try {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/octet-stream',
+            'X-Chunk-Offset': String(offset),
+          };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          if (uploadId) headers['X-Upload-Id'] = uploadId;
+          else {
+            headers['X-File-Name'] = encodeURIComponent(file.name || 'file');
+            headers['X-File-Size'] = String(file.size);
+          }
+          const res = await fetch('/api/uploads/chunk', { method: 'POST', headers, body: piece });
+          let body: any = {};
+          try { body = await res.json(); } catch { /* HTML error page */ }
+          if (res.ok) { data = body; break; }
+          lastError = body.error || (res.status === 413 ? 'file is larger than the web server allows' : `HTTP ${res.status}`);
+          // These won't get better by retrying.
+          if (res.status === 400 || res.status === 401 || res.status === 410 || res.status === 413) break;
+        } catch {
+          lastError = 'network error';
+        }
+      }
+      if (!data) {
+        warn(`Failed to upload "${file.name}": ${lastError}`);
+        return null;
+      }
+      uploadId = data.uploadId;
+      onProgress?.(Math.round(((offset + piece.size) / file.size) * 100));
+      if (data.done) return data;
+    }
+    warn(`Failed to upload "${file.name}": the server did not confirm the whole file`);
+    return null;
+  };
+
   const uploadFile = (file: File, onProgress?: (pct: number) => void): Promise<{ url: string } | null> => {
+    if (file.size > CHUNK_BYTES) return uploadFileChunked(file, onProgress);
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/uploads');
