@@ -11,11 +11,12 @@ const RICH_TEXT_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'blockquote',
     'ul', 'ol', 'li', 'a', 'img', 'code', 'pre', 'span', 'div',
     'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr',
-    'details', 'summary', 'sub', 'sup', 'mark',
+    'details', 'summary', 'sub', 'sup', 'mark', 'video',
   ],
   allowedAttributes: {
     a: ['href', 'target', 'rel', 'class', 'title', 'style', 'data-*'],
     img: ['src', 'alt', 'width', 'height', 'style', 'title', 'loading', 'data-*'],
+    video: ['src', 'controls', 'preload', 'width', 'height', 'style', 'title', 'playsinline', 'data-*'],
     span: ['class', 'style', 'title', 'contenteditable', 'data-*'],
     div: ['class', 'style', 'contenteditable', 'data-*'],
     p: ['class', 'style', 'data-*'],
@@ -90,7 +91,7 @@ export function sanitizeRichText(rawHtml: string | null | undefined): string {
   // If cleaning ate all the real content, keep it as escaped plain text
   // rather than saving an empty body.
   const sanitizedText = sanitized.replace(/<[^>]*>/g, '').trim();
-  const hasVisualContent = /<img\b/i.test(sanitized) || /<hr\b/i.test(sanitized);
+  const hasVisualContent = /<img\b/i.test(sanitized) || /<video\b/i.test(sanitized) || /<hr\b/i.test(sanitized);
   if (!sanitizedText && !hasVisualContent && html.trim()) {
     return html.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }

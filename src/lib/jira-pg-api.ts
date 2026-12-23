@@ -54,11 +54,12 @@ const RICH_TEXT_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'blockquote',
     'ul', 'ol', 'li', 'a', 'img', 'code', 'pre', 'span', 'div',
     'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr',
-    'details', 'summary', 'sub', 'sup', 'mark',
+    'details', 'summary', 'sub', 'sup', 'mark', 'video',
   ],
   allowedAttributes: {
     a: ['href', 'target', 'rel', 'class', 'title', 'style', 'data-*'],
     img: ['src', 'alt', 'width', 'height', 'style', 'title', 'loading', 'data-*'],
+    video: ['src', 'controls', 'preload', 'width', 'height', 'style', 'title', 'playsinline', 'data-*'],
     span: ['class', 'style', 'title', 'contenteditable', 'data-*'],
     div: ['class', 'style', 'contenteditable', 'data-*'],
     p: ['class', 'style', 'data-*'],
@@ -200,7 +201,7 @@ function sanitizeRichText(rawHtml: string | null | undefined): string {
   // Only fall back when there's truly no img/hr either, i.e. sanitizing
   // really did eat everything, same as the original CF-33365/CF-34159 cases
   // this net was built for.
-  const hasVisualContent = /<img\b/i.test(sanitized) || /<hr\b/i.test(sanitized);
+  const hasVisualContent = /<img\b/i.test(sanitized) || /<video\b/i.test(sanitized) || /<hr\b/i.test(sanitized);
   if (!sanitizedText && !hasVisualContent && html.trim()) {
     return html.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
@@ -7940,15 +7941,22 @@ async function _handleJiraPgApi(
       if (!(file instanceof Blob)) return json({ error: 'No file provided' }, 400);
       const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024;
       if (file.size > MAX_UPLOAD_BYTES) return json({ error: 'File too large (max 10GB)' }, 413);
-      const { writeFile, mkdir } = await import('fs/promises');
+      const { mkdir } = await import('fs/promises');
+      const { createWriteStream } = await import('fs');
+      const { Readable } = await import('stream');
+      const { pipeline } = await import('stream/promises');
       const nodePath = await import('path');
       const id = rid();
       const originalName = (file as any).name || 'file';
       const safeName = String(originalName).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200) || 'file';
       const dir = nodePath.join(process.cwd(), 'uploads', 'tmp', id);
       await mkdir(dir, { recursive: true });
-      const buf = Buffer.from(await file.arrayBuffer());
-      await writeFile(nodePath.join(dir, safeName), buf);
+      // Streamed to disk instead of copied into one Buffer, so a large video
+      // doesn't need a second full-size copy in memory.
+      await pipeline(
+        Readable.fromWeb(file.stream() as any),
+        createWriteStream(nodePath.join(dir, safeName)),
+      );
       return json({ url: `/api/uploads/tmp/${id}/${safeName}`, filename: safeName, size: file.size });
     } catch (e: any) {
       // Detail goes to the server log, not to the user (it can carry file
@@ -7965,7 +7973,7 @@ async function _handleJiraPgApi(
     if (segments[1] === 'kb') return new NextResponse(null, { status: 404 });
     try {
       const nodePath = await import('path');
-      const { readFile, stat } = await import('fs/promises');
+      const { stat } = await import('fs/promises');
       const uploadsRoot = nodePath.join(process.cwd(), 'uploads');
       const safeSegments = segments.slice(1).map((s) => s.replace(/[^a-zA-Z0-9._-]/g, '_'));
       const filePath = nodePath.resolve(uploadsRoot, ...safeSegments);
@@ -7973,7 +7981,6 @@ async function _handleJiraPgApi(
       if (!filePath.startsWith(uploadsRoot + nodePath.sep)) return new NextResponse(null, { status: 400 });
       const fileStat = await stat(filePath).catch(() => null);
       if (!fileStat || !fileStat.isFile()) return new NextResponse(null, { status: 404 });
-      const buf = await readFile(filePath);
       const ext = (safeSegments[safeSegments.length - 1]?.split('.').pop() || '').toLowerCase();
       const mimeMap: Record<string, string> = {
         jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
@@ -7981,12 +7988,50 @@ async function _handleJiraPgApi(
         docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+        ogv: 'video/ogg', mkv: 'video/x-matroska', avi: 'video/x-msvideo', '3gp': 'video/3gpp',
+        mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg',
       };
-      return new NextResponse(buf, {
-        headers: {
-          'Content-Type': mimeMap[ext] || 'application/octet-stream',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
+      const contentType = mimeMap[ext] || 'application/octet-stream';
+      const size = fileStat.size;
+      // Streamed from disk (never the whole file in memory), with HTTP Range
+      // support so browsers can play and seek videos.
+      const { createReadStream } = await import('fs');
+      const { Readable } = await import('stream');
+      const baseHeaders: Record<string, string> = {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      };
+      const range = req.headers.get('range');
+      const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
+      if (m && (m[1] || m[2])) {
+        let start: number;
+        let end: number;
+        if (m[1]) {
+          start = parseInt(m[1], 10);
+          end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1;
+        } else {
+          const suffix = parseInt(m[2], 10);
+          start = Math.max(size - suffix, 0);
+          end = size - 1;
+        }
+        if (start >= size || start > end) {
+          return new NextResponse(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+        }
+        const stream = Readable.toWeb(createReadStream(filePath, { start, end })) as any;
+        return new NextResponse(stream, {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${size}`,
+            'Content-Length': String(end - start + 1),
+          },
+        });
+      }
+      const stream = Readable.toWeb(createReadStream(filePath)) as any;
+      return new NextResponse(stream, {
+        headers: { ...baseHeaders, 'Content-Length': String(size) },
       });
     } catch {
       return new NextResponse(null, { status: 500 });

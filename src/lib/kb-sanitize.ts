@@ -32,7 +32,10 @@ export interface DisplayOptions {
    *  (contenteditable, the image "remove" control). */
   editor?: boolean;
 }
-const TICKET_TAGS = new Set(['details', 'summary']);
+// <video> is for videos uploaded into ticket descriptions/comments; its src
+// goes through the same isSafeUrl check as images (no data:/javascript:).
+const TICKET_TAGS = new Set(['details', 'summary', 'video']);
+const VIDEO_ATTRS = new Set(['controls', 'preload', 'playsinline']);
 
 function cleanNode(node: Element, opts: DisplayOptions) {
   for (const child of Array.from(node.children)) {
@@ -52,9 +55,10 @@ function cleanNode(node: Element, opts: DisplayOptions) {
       const keep =
         name.startsWith('data-') ||
         (opts.editor && name === 'contenteditable' && /^(true|false)$/i.test(attr.value)) ||
+        (tag === 'video' && VIDEO_ATTRS.has(name)) ||
         (ALLOWED_ATTRS.has(name) &&
           (name !== 'href' || isSafeUrl(attr.value, false)) &&
-          (name !== 'src' || isSafeUrl(attr.value, true)) &&
+          (name !== 'src' || isSafeUrl(attr.value, tag !== 'video')) &&
           (name !== 'style' || !/url\s*\(|expression\s*\(|javascript:/i.test(attr.value)));
       if (!keep) child.removeAttribute(attr.name);
     }
