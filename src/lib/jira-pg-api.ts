@@ -7941,22 +7941,32 @@ async function _handleJiraPgApi(
       if (!(file instanceof Blob)) return json({ error: 'No file provided' }, 400);
       const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024; // 2GB: just under the web server (Apache) LimitRequestBody
       if (file.size > MAX_UPLOAD_BYTES) return json({ error: 'File too large (max 2GB)' }, 413);
-      const { mkdir } = await import('fs/promises');
-      const { createWriteStream } = await import('fs');
-      const { Readable } = await import('stream');
-      const { pipeline } = await import('stream/promises');
+      const { mkdir, open, rm } = await import('fs/promises');
       const nodePath = await import('path');
       const id = rid();
       const originalName = (file as any).name || 'file';
       const safeName = String(originalName).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200) || 'file';
       const dir = nodePath.join(process.cwd(), 'uploads', 'tmp', id);
       await mkdir(dir, { recursive: true });
-      // Streamed to disk instead of copied into one Buffer, so a large video
-      // doesn't need a second full-size copy in memory.
-      await pipeline(
-        Readable.fromWeb(file.stream() as any),
-        createWriteStream(nodePath.join(dir, safeName)),
-      );
+      // Written to disk chunk by chunk, so a large video doesn't need a second
+      // full-size copy in memory. Uses only getReader()/read(), which every
+      // web-stream implementation has: Readable.fromWeb() rejected the stream
+      // class Next.js hands us here and broke every upload, images included.
+      const target = nodePath.join(dir, safeName);
+      const fh = await open(target, 'w');
+      try {
+        const reader = file.stream().getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) await fh.write(value);
+        }
+      } catch (writeErr) {
+        await fh.close().catch(() => {});
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+        throw writeErr;
+      }
+      await fh.close();
       return json({ url: `/api/uploads/tmp/${id}/${safeName}`, filename: safeName, size: file.size });
     } catch (e: any) {
       // Detail goes to the server log, not to the user (it can carry file
@@ -7994,10 +8004,14 @@ async function _handleJiraPgApi(
       };
       const contentType = mimeMap[ext] || 'application/octet-stream';
       const size = fileStat.size;
-      // Streamed from disk (never the whole file in memory), with HTTP Range
-      // support so browsers can play and seek videos.
-      const { createReadStream } = await import('fs');
-      const { Readable } = await import('stream');
+      // HTTP Range support so browsers can play and seek videos. Bodies are
+      // plain Buffers (what this route always returned), not Node streams
+      // converted to web streams -- that conversion is the kind of thing that
+      // broke uploads. An open-ended range ("bytes=N-") is answered with at
+      // most RANGE_CHUNK bytes; browsers then ask for the next piece, so a
+      // big video is never read into memory all at once.
+      const { open, readFile } = await import('fs/promises');
+      const RANGE_CHUNK = 8 * 1024 * 1024;
       const baseHeaders: Record<string, string> = {
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
@@ -8010,7 +8024,7 @@ async function _handleJiraPgApi(
         let end: number;
         if (m[1]) {
           start = parseInt(m[1], 10);
-          end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1;
+          end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : Math.min(start + RANGE_CHUNK - 1, size - 1);
         } else {
           const suffix = parseInt(m[2], 10);
           start = Math.max(size - suffix, 0);
@@ -8019,18 +8033,33 @@ async function _handleJiraPgApi(
         if (start >= size || start > end) {
           return new NextResponse(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
         }
-        const stream = Readable.toWeb(createReadStream(filePath, { start, end })) as any;
-        return new NextResponse(stream, {
+        // Cap explicit ranges too, so one request can't pull gigabytes into memory.
+        if (end - start + 1 > RANGE_CHUNK * 4) end = start + RANGE_CHUNK * 4 - 1;
+        const len = end - start + 1;
+        const chunk = Buffer.alloc(len);
+        const fh = await open(filePath, 'r');
+        let got = 0;
+        try {
+          while (got < len) {
+            const { bytesRead } = await fh.read(chunk, got, len - got, start + got);
+            if (!bytesRead) break;
+            got += bytesRead;
+          }
+        } finally {
+          await fh.close().catch(() => {});
+        }
+        end = start + got - 1;
+        return new NextResponse(got === len ? chunk : chunk.subarray(0, got), {
           status: 206,
           headers: {
             ...baseHeaders,
             'Content-Range': `bytes ${start}-${end}/${size}`,
-            'Content-Length': String(end - start + 1),
+            'Content-Length': String(got),
           },
         });
       }
-      const stream = Readable.toWeb(createReadStream(filePath)) as any;
-      return new NextResponse(stream, {
+      const buf = await readFile(filePath);
+      return new NextResponse(buf, {
         headers: { ...baseHeaders, 'Content-Length': String(size) },
       });
     } catch {
