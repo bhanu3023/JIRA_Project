@@ -129,6 +129,15 @@ export default function RichTextEditor({
   const PLACEHOLDER_STYLE = 'display:inline-block;padding:4px 8px;background:#f1f5f9;border-radius:6px;color:#64748b;font-size:12px;';
   const placeholderHtml = (id: string, label: string) =>
     `<span id="${id}" data-rte-upload="${id}" contenteditable="false" style="${PLACEHOLDER_STYLE}">${label}</span>&nbsp;`;
+  // Instant preview: the picked file is shown right away from the user's own
+  // computer (blob: URL) inside the placeholder, while the real upload runs
+  // in the background -- no "Uploading 37%" text to wait on. The placeholder
+  // is still stripped on save, and Save waits for pending uploads, so a
+  // blob: URL can never end up stored with the ticket.
+  const previewPlaceholderHtml = (id: string, innerHtml: string) =>
+    `<span id="${id}" data-rte-upload="${id}" contenteditable="false" style="display:inline-block;position:relative;max-width:100%;vertical-align:top;">${innerHtml}<i style="position:absolute;top:6px;left:6px;width:8px;height:8px;border-radius:9999px;background:#60a5fa;box-shadow:0 0 0 3px rgba(96,165,250,.35);" title="Saving…"></i></span>&nbsp;`;
+  // NOTE: innerHtml must not contain "</span>" -- the save-time cleanup
+  // (UPLOAD_PLACEHOLDER_RE) ends the placeholder at the first </span>.
   const isPlaceholderText = (t: string | null) => !!t && /^Uploading (".*"|pasted image)/.test(t.trim());
   const findPlaceholder = (id: string, textPrefix?: string): HTMLElement | null => {
     const byId = document.getElementById(id);
@@ -645,11 +654,15 @@ export default function RichTextEditor({
   /* ── Insert image: compress client-side, upload, embed the URL ───── */
   const insertImage = (file: File) => {
     const placeholderId = `up-${Math.random().toString(36).slice(2)}`;
+    const previewUrl = URL.createObjectURL(file);
     editorRef.current?.focus();
-    document.execCommand('insertHTML', false, placeholderHtml(placeholderId, `Uploading "${escapeHtml(file.name)}"…`));
+    document.execCommand('insertHTML', false, previewPlaceholderHtml(placeholderId,
+      `<img src="${previewUrl}" alt="" style="max-width:220px;max-height:160px;width:auto;height:auto;border-radius:6px;margin:6px 0;display:block;object-fit:contain;" />`));
     emit();
     beginUpload();
-    const findMine = () => findPlaceholder(placeholderId, `Uploading "${file.name}"`);
+    const findMine = () => findPlaceholder(placeholderId);
+    // Free the local preview once the uploaded image has replaced it.
+    const done = () => { setTimeout(() => URL.revokeObjectURL(previewUrl), 1000); endUpload(); };
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -670,23 +683,20 @@ export default function RichTextEditor({
             placeholder?.remove();
             warn(`Could not process "${file.name}".`);
             emit();
-            endUpload();
+            done();
             return;
           }
           if (blob.size > MAX_UPLOAD_BYTES) {
             placeholder?.remove();
             warn(`"${file.name}" is too large (${formatSize(blob.size)}, max 2GB).`);
             emit();
-            endUpload();
+            done();
             return;
           }
           const uploadName = file.name.replace(/\.\w+$/, '.jpg');
-          const result = await uploadFile(new File([blob], uploadName, { type: 'image/jpeg' }), (pct) => {
-            const p = findMine();
-            if (p) p.textContent = `Uploading "${file.name}" ${pct}%…`;
-          });
+          const result = await uploadFile(new File([blob], uploadName, { type: 'image/jpeg' }));
           const el = findMine();
-          if (!result) { el?.remove(); emit(); endUpload(); return; }
+          if (!result) { el?.remove(); emit(); done(); return; }
           const imgEl = document.createElement('img');
           imgEl.src = result.url;
           imgEl.alt = file.name;
@@ -727,14 +737,14 @@ export default function RichTextEditor({
           wrap.appendChild(removeBtn);
           placeUpload(el, wrap);
           emit();
-          endUpload();
+          done();
         }, 'image/jpeg', 0.75);
       };
       img.onerror = () => {
         findMine()?.remove();
         warn(`Could not read "${file.name}".`);
         emit();
-        endUpload();
+        done();
       };
       img.src = originalSrc;
     };
@@ -750,36 +760,58 @@ export default function RichTextEditor({
     const placeholderId = `up-${Math.random().toString(36).slice(2)}`;
     const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
     const sizeKb = (file.size / 1024).toFixed(0);
+    const isPlayableVideo = /^(mp4|m4v|webm|mov|ogv)$/i.test(ext);
+    const chipStyle = 'display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;margin:4px 2px;text-decoration:none;color:#1e40af;font-size:12px;font-weight:500;cursor:pointer;';
+    const chipInner = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${escapeHtml(file.name)}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
+    const VIDEO_STYLE = 'display:block;max-width:100%;max-height:480px;border-radius:8px;background:#000;margin:4px 0;';
+    // Shown immediately: the video plays from the user's own computer, or the
+    // file chip appears, while the upload finishes in the background.
+    const previewUrl = isPlayableVideo ? URL.createObjectURL(file) : '';
     editorRef.current?.focus();
-    document.execCommand('insertHTML', false, placeholderHtml(placeholderId, `Uploading "${escapeHtml(file.name)}"…`));
+    document.execCommand('insertHTML', false, previewPlaceholderHtml(placeholderId,
+      isPlayableVideo
+        ? `<video src="${previewUrl}" controls preload="metadata" playsinline style="${VIDEO_STYLE}"></video>`
+        : `<b style="${chipStyle}"><i style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;font-style:normal;">${ext}</i><i style="color:#374151;font-style:normal;">${escapeHtml(file.name)}</i><i style="color:#9ca3af;font-size:11px;font-style:normal;">${sizeKb} KB</i></b>`));
     emit();
     beginUpload();
-    const findMine = () => findPlaceholder(placeholderId, `Uploading "${file.name}"`);
+    const findMine = () => findPlaceholder(placeholderId);
 
-    uploadFile(file, (pct) => {
-      const p = findMine();
-      if (p) p.textContent = `Uploading "${file.name}" ${pct}%…`;
-    }).then((result) => {
+    uploadFile(file).then((result) => {
       const el = findMine();
-      if (!result) { el?.remove(); emit(); endUpload(); return; }
+      if (!result) {
+        el?.remove(); emit(); endUpload();
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        return;
+      }
       const a = document.createElement('a');
       a.href = result.url;
       a.download = file.name;
       a.setAttribute('data-filename', file.name);
       a.setAttribute('data-filesize', `${sizeKb} KB`);
       a.setAttribute('contenteditable', 'false');
-      a.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;margin:4px 2px;text-decoration:none;color:#1e40af;font-size:12px;font-weight:500;cursor:pointer;';
-      a.innerHTML = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${escapeHtml(file.name)}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
+      a.style.cssText = chipStyle;
+      a.innerHTML = chipInner;
       // Videos a browser can play (mp4/webm/mov) get an inline player above
       // the download chip; other formats (mkv, avi, …) keep just the chip.
-      if (/^(mp4|m4v|webm|mov|ogv)$/i.test(ext)) {
+      if (isPlayableVideo) {
         const frag = document.createDocumentFragment();
         const video = document.createElement('video');
+        // If they're already watching the preview, carry on from the same spot.
+        const preview = el?.querySelector('video') as HTMLVideoElement | null;
+        const resumeAt = preview?.currentTime || 0;
+        const wasPlaying = !!preview && !preview.paused;
         video.src = result.url;
         video.controls = true;
         video.preload = 'metadata';
         video.setAttribute('playsinline', '');
-        video.style.cssText = 'display:block;max-width:100%;max-height:480px;border-radius:8px;background:#000;margin:4px 0;';
+        video.style.cssText = VIDEO_STYLE;
+        if (resumeAt > 0 || wasPlaying) {
+          video.addEventListener('loadedmetadata', () => {
+            try { video.currentTime = resumeAt; } catch { /* ignore */ }
+            if (wasPlaying) video.play().catch(() => {});
+          }, { once: true });
+        }
+        setTimeout(() => URL.revokeObjectURL(previewUrl), 1000);
         frag.appendChild(video);
         frag.appendChild(a);
         placeUpload(el, frag);
