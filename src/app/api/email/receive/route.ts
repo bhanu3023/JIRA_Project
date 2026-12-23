@@ -258,6 +258,59 @@ function normalizeSubject(s: string): string {
     .toLowerCase();
 }
 
+/**
+ * Persistent email-thread index: thread_key -> ticket key, where thread_key
+ * is "conv:<Outlook conversation id>" or an RFC Message-ID. Every message we
+ * file (new ticket or reply comment) adds its keys, so later replies match
+ * no matter which message in the thread they answer, who sends them, or
+ * how many restarts happened in between. First ticket for a key wins.
+ */
+let threadIndexReady: Promise<void> | null = null;
+async function ensureThreadIndex(): Promise<void> {
+  if (!threadIndexReady) {
+    threadIndexReady = (async () => {
+      const { pgPool: p } = await import('@/lib/pg-pool');
+      await p.query(`CREATE TABLE IF NOT EXISTS email_thread_index (
+        thread_key TEXT PRIMARY KEY,
+        issue_key  TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+    })().catch((e) => { threadIndexReady = null; throw e; });
+  }
+  return threadIndexReady;
+}
+async function lookupThreadIndex(keys: string[]): Promise<string | null> {
+  if (!keys.length) return null;
+  try {
+    await ensureThreadIndex();
+    const { pgPool: p } = await import('@/lib/pg-pool');
+    const res = await p.query(
+      `SELECT issue_key FROM email_thread_index WHERE thread_key = ANY($1::text[]) ORDER BY created_at ASC LIMIT 1`,
+      [keys],
+    );
+    return res.rows[0]?.issue_key ?? null;
+  } catch (e: any) {
+    console.error('[EmailWebhook] Thread index lookup failed:', e?.message || e);
+    return null;
+  }
+}
+async function addToThreadIndex(keys: string[], issueKey: string): Promise<void> {
+  const clean = Array.from(new Set(keys.map((k) => k.trim()).filter(Boolean)));
+  if (!clean.length || !issueKey) return;
+  try {
+    await ensureThreadIndex();
+    const { pgPool: p } = await import('@/lib/pg-pool');
+    await p.query(
+      `INSERT INTO email_thread_index (thread_key, issue_key)
+       SELECT k, $2 FROM UNNEST($1::text[]) AS k
+       ON CONFLICT (thread_key) DO NOTHING`,
+      [clean, issueKey],
+    );
+  } catch (e: any) {
+    console.error('[EmailWebhook] Thread index save failed:', e?.message || e);
+  }
+}
+
 /** Determine spaceKey from the "to" email address */
 function spaceKeyFromEmail(toEmail: string): string {
   // First check mock emailAddresses store
@@ -439,7 +492,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  let from = '', to = '', cc = '', subject = '', body = '', messageId = '', inReplyTo = '', references = '';
+  let from = '', to = '', cc = '', subject = '', body = '', messageId = '', inReplyTo = '', references = '', conversationId = '';
   let attachments: any[] = [];
 
   try {
@@ -466,6 +519,7 @@ export async function POST(req: NextRequest) {
       messageId  = raw.messageId  ? String(raw.messageId)  : '';
       inReplyTo  = raw.inReplyTo  ? String(raw.inReplyTo)  : '';
       references = Array.isArray(raw.references) ? raw.references.join(' ') : String(raw.references || '');
+      conversationId = raw.conversationId ? String(raw.conversationId).trim() : '';
       attachments = (raw.attachments as any[]) || [];
     }
   } catch (err) {
@@ -583,6 +637,23 @@ export async function POST(req: NextRequest) {
   const allHeaders = [inReplyTo, references, subject].join(' ');
   existingTicketKey = extractTicketKey(allHeaders);
 
+  // 3a2. Persistent thread index: the Outlook conversation id (same for every
+  // message in a thread) and every message id we've already filed under a
+  // ticket -- the original email AND each reply. Graph often leaves out
+  // In-Reply-To/References for mail sent inside the company, and replies
+  // come from different people with "RE:"/"FW:" subjects, so before this a
+  // reply to a Pre-Sales-Team thread regularly became a brand-new ticket.
+  // Unlike the in-memory index below, this survives restarts/deploys.
+  const threadKeys = [
+    conversationId ? `conv:${conversationId}` : '',
+    inReplyTo.trim(),
+    ...references.split(/\s+/).map((s) => s.trim()),
+  ].filter(Boolean);
+  if (!existingTicketKey && threadKeys.length) {
+    existingTicketKey = await lookupThreadIndex(threadKeys);
+    if (existingTicketKey) console.log(`[EmailWebhook] Thread index match → ${existingTicketKey}`);
+  }
+
   // 3b. If no ticket key found, check in-memory message-ID index
   //     This catches replies to the ORIGINAL inbound email (no [TICKET-KEY] in subject)
   if (!existingTicketKey && inReplyTo) {
@@ -613,17 +684,25 @@ export async function POST(req: NextRequest) {
 
   // 3d. Subject-based fallback: "Re: <summary>" → find ticket in same space with that summary
   //     Catches replies to the original email when no messageId is stored
-  if (!existingTicketKey && /^re:/i.test(subject.trim())) {
-    const baseSubject = subject.replace(/^(re:\s*)+/i, '').replace(/\s*\[.*?\]\s*$/, '').trim();
-    if (baseSubject) {
+  //     Any sender (on a DL thread the reply usually comes from someone other
+  //     than the original sender), prefixes like "RE: FW:" and a "[CF-…]" tag
+  //     ignored on both sides, last 60 days of this space only.
+  if (!existingTicketKey && /^\s*(re|fw|fwd)\s*:/i.test(subject)) {
+    const baseSubject = normalizeSubject(subject);
+    if (baseSubject.length >= 4) {
       try {
         const { pgPool: p } = await import('@/lib/pg-pool');
+        const likeArg = '%' + baseSubject.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
         const res = await p.query(
-          `SELECT i.key FROM issues i JOIN spaces s ON i."spaceId" = s.id WHERE s.key = $1 AND LOWER(i.summary) = LOWER($2) ORDER BY i."createdAt" DESC LIMIT 1`,
-          [sk, baseSubject]
+          `SELECT i.key, i.summary FROM issues i JOIN spaces s ON i."spaceId" = s.id
+           WHERE s.key = $1 AND LOWER(i.summary) LIKE $2
+             AND i."createdAt" > NOW() - INTERVAL '60 days'
+           ORDER BY i."createdAt" ASC LIMIT 50`,
+          [sk, likeArg]
         );
-        if (res.rows[0]) {
-          existingTicketKey = res.rows[0].key;
+        const match = res.rows.find((r: any) => normalizeSubject(r.summary) === baseSubject);
+        if (match) {
+          existingTicketKey = match.key;
           console.log(`[EmailWebhook] Subject match: "${baseSubject}" → ${existingTicketKey}`);
         }
       } catch { /* non-critical */ }
@@ -685,6 +764,11 @@ export async function POST(req: NextRequest) {
       select: { key: true },
     });
     existingTicketKey = existing?.key ?? null;
+  }
+  // Remember this reply's own ids (and the thread's conversation id) under
+  // the ticket, so a later reply to THIS message also finds it.
+  if (existingTicketKey) {
+    await addToThreadIndex([conversationId ? `conv:${conversationId}` : '', messageId], existingTicketKey);
   }
 
   const outboundMsgId = `<msg_${rid()}.${Date.now()}@cloudfuze.com>`;
@@ -1104,6 +1188,9 @@ export async function POST(req: NextRequest) {
       }
     } catch { /* non-critical */ }
   }
+
+  // Thread index: every later reply in this conversation lands on this ticket.
+  await addToThreadIndex([conversationId ? `conv:${conversationId}` : '', messageId], issueKey);
 
   // Store original messageId for thread linking + mark as processed permanently
   if (messageId) {

@@ -792,6 +792,10 @@ interface ParsedEmail {
   messageId: string;
   inReplyTo: string;
   references: string;
+  // Outlook/Graph conversation id: the same for every message in one email
+  // thread, even when Graph leaves out In-Reply-To/References (it often does
+  // for mail sent inside the same company) or the subject changes.
+  conversationId?: string;
   attachments: Array<{ filename: string; contentType: string; size: number; content?: string }>;
 }
 
@@ -1074,7 +1078,7 @@ export function startImapPoller(
       const url = `https://graph.microsoft.com/v1.0${base}/mailFolders/Inbox/messages` +
         `?$top=25&$orderby=receivedDateTime desc` +
         `&$filter=receivedDateTime ge ${sinceStr}` +
-        `&$select=id,subject,from,toRecipients,ccRecipients,body,internetMessageId,receivedDateTime,hasAttachments,internetMessageHeaders`;
+        `&$select=id,subject,from,toRecipients,ccRecipients,body,internetMessageId,receivedDateTime,hasAttachments,internetMessageHeaders,conversationId`;
 
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
@@ -1160,7 +1164,7 @@ export function startImapPoller(
 
         console.log(`[EmailPoller] Graph email: "${subject}" from ${from} to ${to}${inReplyTo ? ` (reply to ${inReplyTo})` : ' (new)'}`);
         try {
-          await onEmail({ from, to, cc, subject, body, messageId: msgId, inReplyTo, references, attachments: [] });
+          await onEmail({ from, to, cc, subject, body, messageId: msgId, inReplyTo, references, attachments: [], conversationId: gm.conversationId || "" });
           // permanent:true (e.g. "no space found for this address") means retrying
           // will never succeed — mark it processed instead of re-fetching this same
           // message (and its attachments) every single poll cycle forever.
@@ -1478,6 +1482,7 @@ export async function testImapConnection(imap: EmailConfig['imap']): Promise<{ o
           subject: email.subject, body: email.body,
           messageId: email.messageId, inReplyTo: email.inReplyTo,
           references: email.references, attachments: email.attachments,
+          conversationId: email.conversationId,
         }),
       }).catch(() => {});
     });

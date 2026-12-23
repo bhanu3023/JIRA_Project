@@ -176,6 +176,7 @@ export async function POST(req: NextRequest) {
             subject: email.subject, body: email.body,
             messageId: email.messageId, inReplyTo: email.inReplyTo,
             references: email.references, attachments: email.attachments,
+          conversationId: email.conversationId,
           }),
         }).catch(() => {});
       });

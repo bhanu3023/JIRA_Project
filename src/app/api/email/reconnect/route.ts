@@ -161,6 +161,7 @@ export async function POST(req: NextRequest) {
               subject: parsedEmail.subject, body: parsedEmail.body,
               messageId: parsedEmail.messageId, inReplyTo: parsedEmail.inReplyTo,
               references: parsedEmail.references, attachments: parsedEmail.attachments,
+              conversationId: parsedEmail.conversationId,
             }),
           }).catch(() => {});
         }
@@ -278,6 +279,7 @@ export async function POST(req: NextRequest) {
               subject: parsedEmail.subject, body: parsedEmail.body,
               messageId: parsedEmail.messageId, inReplyTo: parsedEmail.inReplyTo,
               references: parsedEmail.references, attachments: parsedEmail.attachments,
+              conversationId: parsedEmail.conversationId,
             }),
           }).catch(() => {});
         }
