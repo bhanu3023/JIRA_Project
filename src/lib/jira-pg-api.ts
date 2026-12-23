@@ -7935,11 +7935,60 @@ async function _handleJiraPgApi(
   // file from disk on every request sidesteps that entirely.
   if (path === 'uploads' && method === 'POST') {
     if (!userId) return json({ error: 'Unauthorized' }, 401);
+    const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024; // 2GB: just under the web server (Apache) LimitRequestBody
+    const reqType = (req.headers.get('content-type') || '').toLowerCase();
+    // Raw upload (what the editor sends): the request body IS the file and
+    // the name comes in X-File-Name. Written to disk as the bytes arrive --
+    // no multipart parsing and no full copy in memory -- which is what made
+    // big videos slow and then fail with req.formData().
+    if (!reqType.startsWith('multipart/form-data')) {
+      const { mkdir, open, rm } = await import('fs/promises');
+      const nodePath = await import('path');
+      let dir = '';
+      try {
+        const declared = Number(req.headers.get('content-length') || 0);
+        if (declared > MAX_UPLOAD_BYTES) return json({ error: 'File too large (max 2GB)' }, 413);
+        if (!req.body) return json({ error: 'No file provided' }, 400);
+        let originalName = 'file';
+        try { originalName = decodeURIComponent(req.headers.get('x-file-name') || '') || 'file'; } catch { /* keep default */ }
+        const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200) || 'file';
+        const id = rid();
+        dir = nodePath.join(process.cwd(), 'uploads', 'tmp', id);
+        await mkdir(dir, { recursive: true });
+        const fh = await open(nodePath.join(dir, safeName), 'w');
+        let written = 0;
+        try {
+          const reader = req.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.byteLength) continue;
+            written += value.byteLength;
+            if (written > MAX_UPLOAD_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw Object.assign(new Error('too large'), { tooLarge: true });
+            }
+            await fh.write(value);
+          }
+        } finally {
+          await fh.close().catch(() => {});
+        }
+        if (!written) {
+          await rm(dir, { recursive: true, force: true }).catch(() => {});
+          return json({ error: 'No file provided' }, 400);
+        }
+        return json({ url: `/api/uploads/tmp/${id}/${safeName}`, filename: safeName, size: written });
+      } catch (e: any) {
+        if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+        if (e?.tooLarge) return json({ error: 'File too large (max 2GB)' }, 413);
+        console.error('[Upload] Raw upload failed:', e?.message || e);
+        return json({ error: 'Upload failed' }, 500);
+      }
+    }
     try {
       const formData = await req.formData();
       const file = formData.get('file');
       if (!(file instanceof Blob)) return json({ error: 'No file provided' }, 400);
-      const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024; // 2GB: just under the web server (Apache) LimitRequestBody
       if (file.size > MAX_UPLOAD_BYTES) return json({ error: 'File too large (max 2GB)' }, 413);
       const { mkdir, open, rm } = await import('fs/promises');
       const nodePath = await import('path');

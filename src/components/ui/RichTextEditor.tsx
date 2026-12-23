@@ -262,9 +262,11 @@ export default function RichTextEditor({
         warn(`Failed to upload "${file.name}": network error`);
         resolve(null);
       };
-      const fd = new FormData();
-      fd.append('file', file, file.name);
-      xhr.send(fd);
+      // The file itself is the request body (no multipart wrapper), so the
+      // server can write it to disk as it arrives -- fast for big videos.
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name || 'file'));
+      xhr.send(file);
     });
   };
 
