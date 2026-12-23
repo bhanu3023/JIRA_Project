@@ -1947,7 +1947,7 @@ export default function IssueDetailPage() {
     await handleUpdate('type', type);
   };
 
-  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024 * 1024; // 10GB, matches the server-side cap
+  const MAX_ATTACHMENT_BYTES = 2000 * 1024 * 1024; // 2GB (just under the web server limit), matches the server-side cap
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     // Selecting multiple files (or a whole folder, via the folder-picker input)
     // used to only upload files[0] — everything else picked was silently
@@ -1963,8 +1963,8 @@ export default function IssueDetailPage() {
     const failed: string[] = [];
     await Promise.all(files.map(async (file) => {
       if (file.size > MAX_ATTACHMENT_BYTES) {
-        console.error(`"${file.name}" is too large (max 10GB).`);
-        failed.push(`${file.name} (too large, max 10GB)`);
+        console.error(`"${file.name}" is too large (max 2GB).`);
+        failed.push(`${file.name} (too large, max 2GB)`);
         return;
       }
       // Directory-picked files only carry their bare name (file.name); the
