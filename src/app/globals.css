@@ -108,3 +108,19 @@ html.dark {
 @media (prefers-reduced-motion: no-preference) {
   .login-card-in { animation: loginCardIn 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 }
+
+/* Videos inside ticket descriptions/comments and the rich text editor: one
+   fixed 16:9 box (video fitted inside), so a player never resizes as it
+   loads and shoves the text around it. Covers videos saved before the
+   editor started setting this style itself. */
+.rich-html-content video,
+[contenteditable="true"] video {
+  display: block;
+  width: 100%;
+  max-width: 480px;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  object-fit: contain;
+  background: #000;
+  border-radius: 8px;
+}

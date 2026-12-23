@@ -134,8 +134,9 @@ export default function RichTextEditor({
   // in the background -- no "Uploading 37%" text to wait on. The placeholder
   // is still stripped on save, and Save waits for pending uploads, so a
   // blob: URL can never end up stored with the ticket.
-  const previewPlaceholderHtml = (id: string, innerHtml: string) =>
-    `<span id="${id}" data-rte-upload="${id}" contenteditable="false" style="display:inline-block;position:relative;max-width:100%;vertical-align:top;">${innerHtml}<i style="position:absolute;top:6px;left:6px;width:8px;height:8px;border-radius:9999px;background:#60a5fa;box-shadow:0 0 0 3px rgba(96,165,250,.35);" title="Saving…"></i></span>&nbsp;`;
+  // block = on its own line (videos), so typing next to it can't move it.
+  const previewPlaceholderHtml = (id: string, innerHtml: string, block = false) =>
+    `<span id="${id}" data-rte-upload="${id}" contenteditable="false" style="display:${block ? 'block;width:100%;max-width:480px' : 'inline-block;max-width:100%;vertical-align:top'};position:relative;">${innerHtml}<i style="position:absolute;top:10px;left:6px;width:8px;height:8px;border-radius:9999px;background:#60a5fa;box-shadow:0 0 0 3px rgba(96,165,250,.35);" title="Saving…"></i></span>${block ? '<br>' : '&nbsp;'}`;
   // NOTE: innerHtml must not contain "</span>" -- the save-time cleanup
   // (UPLOAD_PLACEHOLDER_RE) ends the placeholder at the first </span>.
   const isPlaceholderText = (t: string | null) => !!t && /^Uploading (".*"|pasted image)/.test(t.trim());
@@ -835,7 +836,10 @@ export default function RichTextEditor({
     const isPlayableVideo = /^(mp4|m4v|webm|mov|ogv)$/i.test(ext);
     const chipStyle = 'display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;margin:4px 2px;text-decoration:none;color:#1e40af;font-size:12px;font-weight:500;cursor:pointer;';
     const chipInner = `<span style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;">${ext}</span><span style="color:#374151;">${escapeHtml(file.name)}</span><span style="color:#9ca3af;font-size:11px;">${sizeKb} KB</span><span style="color:#6b7280;font-size:11px;">⬇</span>`;
-    const VIDEO_STYLE = 'display:block;max-width:100%;max-height:480px;border-radius:8px;background:#000;margin:4px 0;';
+    // One fixed 16:9 box (the video is fitted inside it): a <video> with no
+    // set size starts at the browser default and then resizes once it loads,
+    // which made the comment box jump while people were typing.
+    const VIDEO_STYLE = 'display:block;width:100%;max-width:480px;aspect-ratio:16/9;height:auto;object-fit:contain;border-radius:8px;background:#000;margin:4px 0;';
     // Shown immediately: the video plays from the user's own computer, or the
     // file chip appears, while the upload finishes in the background.
     const previewUrl = isPlayableVideo ? URL.createObjectURL(file) : '';
@@ -843,7 +847,8 @@ export default function RichTextEditor({
     document.execCommand('insertHTML', false, previewPlaceholderHtml(placeholderId,
       isPlayableVideo
         ? `<video src="${previewUrl}" controls preload="metadata" playsinline style="${VIDEO_STYLE}"></video>`
-        : `<b style="${chipStyle}"><i style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;font-style:normal;">${ext}</i><i style="color:#374151;font-style:normal;">${escapeHtml(file.name)}</i><i style="color:#9ca3af;font-size:11px;font-style:normal;">${sizeKb} KB</i></b>`));
+        : `<b style="${chipStyle}"><i style="background:#3b82f6;color:white;border-radius:4px;padding:2px 5px;font-size:10px;font-weight:700;font-style:normal;">${ext}</i><i style="color:#374151;font-style:normal;">${escapeHtml(file.name)}</i><i style="color:#9ca3af;font-size:11px;font-style:normal;">${sizeKb} KB</i></b>`,
+      isPlayableVideo));
     emit();
     beginUpload();
     const findMine = () => findPlaceholder(placeholderId);
