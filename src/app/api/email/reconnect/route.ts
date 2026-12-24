@@ -61,7 +61,9 @@ export async function POST(req: NextRequest) {
     `);
 
     // Load ALL processed message IDs from the dedicated table
-    const res = await pool.query(`SELECT message_id FROM processed_emails`);
+    // Only recent ids matter: pollers read just the last 3 days of mail.
+    // The whole table is 1.25M+ rows and was read in full here.
+    const res = await pool.query(`SELECT message_id FROM processed_emails WHERE processed_at > NOW() - INTERVAL '7 days'`);
 
     // MERGE the DB contents into the existing in-memory set — never replace
     // it outright. This used to build a brand-new Set from just the DB rows
