@@ -27,7 +27,9 @@ async function main() {
   await pool.query(
     `INSERT INTO user_sessions (token_hash, user_id, ip, user_agent, expires_at) VALUES ($1,$2,'','perf-check',$3) ON CONFLICT (token_hash) DO NOTHING`,
     [tokenHash, admin.id, new Date(Date.now() + 900 * 1000)]);
-  const headers = { Authorization: `Bearer ${token}` };
+  // Session JWTs are only accepted from the httpOnly login cookie (not an
+  // Authorization header), so send it the way a browser does.
+  const headers = { Cookie: `jira_session=${token}` };
 
   try {
     const { rows: [space] } = await pool.query(`SELECT key FROM spaces ORDER BY "issueCount" DESC NULLS LAST LIMIT 1`);
