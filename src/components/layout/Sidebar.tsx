@@ -1113,6 +1113,12 @@ function SMSpaceSubNav({ spaceKey, pathname, spaceType }: { spaceKey: string; pa
   }, [queueMenuOpen]);
 
   useEffect(() => {
+    // These counts are only shown in the service-desk layout below
+    // (!isDeptQueue). Department-queue boards (e.g. CloudFuze Board) never
+    // display them, but the 4 full ticket searches still ran on every page
+    // that showed the sidebar for that board -- competing with the page's
+    // own data requests.
+    if (isDeptQueue) return;
     // Fetch exact open count from DB (excludeDone filters at DB level → total is accurate)
     Promise.all([
       api.getIssues({ spaceKey, limit: '1', page: '1' }),
@@ -1134,7 +1140,7 @@ function SMSpaceSubNav({ spaceKey, pathname, spaceType }: { spaceKey: string; pa
         unassigned: unassignedData.total ?? 0,
       });
     }).catch(() => {});
-  }, [spaceKey, user?.id]);
+  }, [spaceKey, user?.id, isDeptQueue]);
 
   const queueActive = (queueId: string) => {
     if ((searchParams?.get('queue') || 'all-open') === queueId) return true;
