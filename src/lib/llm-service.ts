@@ -214,7 +214,8 @@ Rules:
 - Resolve relative words ("today", "tomorrow", "Monday", "this Friday") against the email's received date.
 - The leave days are the dates the email names, NOT the day it was sent: an email received on 2026-12-23 asking for leave on "December 30 and 31" means 2026-12-30 and 2026-12-31 only.
 - If no date is mentioned, the leave day is the received date.
-- Days the sender will be back / rejoin on are not leave days.
+- Days the sender will be back / rejoin on are not leave days, and days the sender says they WORKED on ("I worked on December 21", "you asked me to work on my comp-off day, December 21, which I did") are not leave days.
+- A compensatory off (comp-off) the sender is taking counts as leave.
 - A date range means every day in the range.
 - isLeave is false for: someone else's leave, "back from leave", leave policy/holiday-list mails, approvals of other people's leave, work-from-home, or anything that is not the sender being absent.
 - halfDay is true only when the mail says half day / first half / second half / leaving early for part of the day.

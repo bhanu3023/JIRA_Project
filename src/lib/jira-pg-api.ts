@@ -2089,7 +2089,9 @@ const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WOR
 //    never just the day it arrived: a mail sent on the 23rd planning leave
 //    for the 30th and 31st marks the 30th and 31st. Only a mail that names
 //    no date falls back to today/tomorrow/yesterday words, then the day it
-//    was received (IST).
+//    was received (IST). Days the sender says they worked are never leave;
+//    comp-off counts as leave; a reply's dates come from its own text; and
+//    in one thread a person's newest dated mail replaces their earlier ones.
 //  - With OPENAI_API_KEY / ANTHROPIC_API_KEY the model also decides whether
 //    it really is the sender's own leave and whether it's a half day; the
 //    dates the mail names still win over the model's dates.
@@ -2102,9 +2104,9 @@ const WORKLOG_LEAVE_LOOKBACK_DAYS = 30;
 // Mails with no date in them only count near the day they arrived.
 const WORKLOG_LEAVE_UNDATED_WINDOW_DAYS = 3;
 // Pre-filter: a mail must look like a leave mail before it's considered.
-const LEAVE_SUBJECT_RE = /\b(leave|sick|off today|day off|absent|not available|unavailable|unwell|ooo|out of office|half[\s-]?day|holiday|not feeling well|personal work)\b/i;
+const LEAVE_SUBJECT_RE = /\b(leave|sick|off today|day off|absent|not available|unavailable|unwell|ooo|out of office|half[\s-]?day|holiday|not feeling well|personal work|comp[\s-]?off|compensatory off)\b/i;
 // Stronger phrases, for the body text and for the no-AI rule.
-const LEAVE_STRONG_RE = /\b(on leave|planned leave|leave request|request(ing)? (for )?(a )?(planned )?leave|taking (a )?leave|take (a )?leave|leave (for )?today|leave tomorrow|sick leave|casual leave|emergency leave|apply(ing)? (for )?leave|half[\s-]?day|first half|second half|day off|not feeling well|unwell|out of office|won'?t be available|will not be available|not be available today)\b/i;
+const LEAVE_STRONG_RE = /\b(on leave|planned leave|leave request|request(ing)? (for )?(a )?(planned )?leave|taking (a )?leave|take (a )?leave|leave (for )?today|leave tomorrow|sick leave|casual leave|emergency leave|apply(ing)? (for )?leave|half[\s-]?day|first half|second half|day off|not feeling well|unwell|out of office|won'?t be available|will not be available|not be available today|comp[\s-]?off|compensatory off)\b/i;
 const HALF_DAY_RE = /\b(half[\s-]?day|first half|second half)\b/i;
 const REPLY_SUBJECT_RE = /^\s*(re|fw|fwd)\s*:/i;
 
@@ -2122,17 +2124,20 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
 
     const dayStart = new Date(`${date}T00:00:00+05:30`);
     const from = new Date(dayStart.getTime() - WORKLOG_LEAVE_LOOKBACK_DAYS * 24 * 3600_000);
-    // Up to the end of the next day (a "was on leave yesterday" mail), never past now.
-    const to = new Date(Math.min(Date.now(), dayStart.getTime() + 48 * 3600_000));
+    // Up to a week after the day, never past now: catches a "was on leave
+    // yesterday" mail, and a later mail in the same thread that changes the
+    // plan ("I worked on my comp-off day after all"). Undated mails still
+    // only count near the day (WORKLOG_LEAVE_UNDATED_WINDOW_DAYS).
+    const to = new Date(Math.min(Date.now(), dayStart.getTime() + 7 * 24 * 3600_000));
     const roster = new Set(rosterEmails.map((e) => e.toLowerCase()));
 
     const params = new URLSearchParams({
       $filter: `receivedDateTime ge ${from.toISOString()} and receivedDateTime lt ${to.toISOString()}`,
-      $select: 'id,from,subject,bodyPreview,receivedDateTime',
+      $select: 'id,from,subject,bodyPreview,receivedDateTime,conversationId',
       $top: '250',
     });
     let url: string | null = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages?${params}`;
-    const candidates: Array<{ id: string; email: string; subject: string; preview: string; receivedAt: Date }> = [];
+    const candidates: Array<{ id: string; email: string; subject: string; preview: string; receivedAt: Date; conversationId: string }> = [];
     for (let page = 0; url && page < 40; page++) {
       const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30000) });
       if (!res.ok) return { ...result, error: `Graph ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}` };
@@ -2144,7 +2149,7 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
         const subject = String(m.subject || '');
         const preview = String(m.bodyPreview || '');
         if (!LEAVE_SUBJECT_RE.test(subject) && !LEAVE_STRONG_RE.test(preview)) continue;
-        candidates.push({ id: m.id, email, subject, preview, receivedAt: new Date(m.receivedDateTime) });
+        candidates.push({ id: m.id, email, subject, preview, receivedAt: new Date(m.receivedDateTime), conversationId: String(m.conversationId || m.id) });
       }
       url = data['@odata.nextLink'] || null;
     }
@@ -2173,11 +2178,27 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
     const textOf = (c: (typeof candidates)[number]) => bodies.get(c.id) || c.preview;
     const { leaveDatesFromMail } = await import('@/lib/leave-dates');
     const dayMs = 24 * 3600_000;
-    const datesOf = new Map(candidates.map((c) => [c.id, leaveDatesFromMail(`${c.subject}\n${textOf(c)}`, c.receivedAt)]));
+    // A reply keeps the original subject ("RE: Comp off request for
+    // December 21"), so a reply's dates come from its own text only.
+    const datesOf = new Map(candidates.map((c) => [c.id, leaveDatesFromMail(
+      REPLY_SUBJECT_RE.test(c.subject) ? textOf(c) : `${c.subject}\n${textOf(c)}`, c.receivedAt)]));
+    // In one thread, a person's newest mail that names dates replaces their
+    // earlier ones: "comp-off on Dec 21" followed by "I worked on Dec 21 as
+    // you asked, taking Dec 24 instead" means Dec 24 only.
+    const newestDated = new Map<string, (typeof candidates)[number]>();
+    for (const c of candidates) {
+      if (!datesOf.get(c.id)!.explicit) continue;
+      const k = `${c.email}|${c.conversationId}`;
+      const cur = newestDated.get(k);
+      if (!cur || c.receivedAt > cur.receivedAt) newestDated.set(k, c);
+    }
+    const superseded = (c: (typeof candidates)[number]) =>
+      datesOf.get(c.id)!.explicit && newestDated.get(`${c.email}|${c.conversationId}`)!.id !== c.id;
     // Only mails that could be about the digest day: ones naming it, or
     // undated ones that arrived near it (the model resolves relative words
     // like "Monday" in those).
     const relevant = candidates.filter((c) => {
+      if (superseded(c)) return false;
       const d = datesOf.get(c.id)!;
       if (d.dates.includes(date)) return true;
       if (d.explicit) return false;

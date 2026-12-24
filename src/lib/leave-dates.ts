@@ -12,7 +12,10 @@
 //    "day after tomorrow", "yesterday"
 // A year left out is the one that puts the date nearest the received date.
 // Dates after "back on" / "joining on" / "resume on" are return dates, not
-// leave days, and are skipped.
+// leave days, and are skipped. Each date is tagged by the nearest phrase
+// before it: "leave for" / "comp-off on" / "avail ... on" = a leave day,
+// "worked on" / "work on" (or "which I did" after it) = a day worked, which
+// is never leave. When some dates are leave days, untagged ones are ignored.
 
 const DAY_MS = 24 * 3600_000;
 const IST_OFFSET_MS = 330 * 60 * 1000;
@@ -31,6 +34,31 @@ const SEP = '\\s*(?:,|and|&|to|till|until|through|thru|-|–|—)\\s*';
 const RANGE_SEP_RE = /^\s*(?:to|till|until|through|thru|-|–|—)\s*$/i;
 const DAY_LIST = `${DAY}(?:${SEP}${DAY})*`;
 const YEAR = '(?:\\s*,?\\s*(\\d{4}))?';
+
+// What a date is about, from the nearest phrase before it: time off
+// ("leave for", "comp-off on", "avail ... on") or a day worked ("worked on",
+// "work on"). "which I did" right after a date also marks it as worked
+// ("...work on my comp-off day, December 21, which I did").
+const LEAVE_WORD_RE = /\b(leave|off|comp[\s-]?off|compensatory|avail(?:ing)?|absent|absence|holiday|vacation|away|ooo|out of office|not available|unavailable|sick)\b/gi;
+const WORK_WORD_RE = /\b(work(?:ed|ing)?\s+(?:on|that day|this day)|worked)\b/gi;
+const WORKED_AFTER_RE = /^[\s,)(]*(?:\(?[^.()]{0,25}\)?\s*,?\s*)?(?:which|that|as)\s+i\s+(?:did|have done|worked)\b/i;
+const CONTEXT_CHARS = 60;
+
+function lastIndexOf(re: RegExp, s: string): number {
+  let idx = -1;
+  for (const m of s.matchAll(re)) idx = m.index! + m[0].length;
+  return idx;
+}
+
+/** 'leave', 'worked' or 'neutral', from the text around a date. */
+function tagMention(text: string, m: { start: number; end: number }): 'leave' | 'worked' | 'neutral' {
+  if (WORKED_AFTER_RE.test(text.slice(m.end, m.end + 50))) return 'worked';
+  const before = text.slice(Math.max(0, m.start - CONTEXT_CHARS), m.start);
+  const leaveAt = lastIndexOf(LEAVE_WORD_RE, before);
+  const workAt = lastIndexOf(WORK_WORD_RE, before);
+  if (workAt < 0 && leaveAt < 0) return 'neutral';
+  return workAt > leaveAt ? 'worked' : 'leave';
+}
 
 // Words just before a date that make it a return date, not a leave day.
 const RETURN_BEFORE_RE = /(back|join(?:ing)?(?: back)?|resum(?:e|ing)(?: work)?|report(?:ing)?(?: back)?|return(?:ing)?|available (?:again )?from|available)\s*(?:to (?:the )?office\s*)?(?:on|from|by)?\s*(?:the\s*)?$/i;
@@ -136,19 +164,27 @@ function weekdayMentions(text: string, received: string): Mention[] {
 }
 
 /** The leave days a mail names, or [] when it names none. */
-export function extractExplicitLeaveDates(text: string, receivedAt: Date): string[] {
+export function extractExplicitLeaveDates(text: string, receivedAt: Date): { dates: string[]; onlyWorked: boolean } {
   const received = istDay(receivedAt);
   const mentions = [
     ...monthDayMentions(text, received),
     ...numericMentions(text, received),
     ...weekdayMentions(text, received),
-  ].sort((a, b) => a.start - b.start);
+  ].sort((a, b) => a.start - b.start)
+    // "back on January 2" -- a return date, not leave.
+    .filter((m) => !RETURN_BEFORE_RE.test(text.slice(Math.max(0, m.start - 40), m.start)));
+
+  // Days worked are never leave. If some dates are clearly about time off,
+  // only those count (so "December 30: X will be my backup" adds nothing);
+  // otherwise the untagged ones do.
+  const tags = mentions.map((m) => tagMention(text, m));
+  const anyLeave = tags.includes('leave');
+  const kept = new Set(mentions.filter((_, i) => tags[i] === 'leave' || (!anyLeave && tags[i] === 'neutral')));
 
   const dates = new Set<string>();
   let prev: Mention | null = null;
   for (const m of mentions) {
-    // "back on January 2" -- a return date, not leave.
-    if (RETURN_BEFORE_RE.test(text.slice(Math.max(0, m.start - 40), m.start))) { prev = null; continue; }
+    if (!kept.has(m)) { prev = null; continue; }
     // "December 30 to January 2": two single dates joined by "to" is a range.
     if (prev && prev.single && m.single && RANGE_SEP_RE.test(text.slice(prev.end, m.start))) {
       for (const d of fillRange(prev.dates[0], m.dates[0])) dates.add(d);
@@ -159,16 +195,19 @@ export function extractExplicitLeaveDates(text: string, receivedAt: Date): strin
   }
   // Ignore dates far from the mail (an old reference, a typo).
   const r = utcDay(received);
-  return [...dates]
+  const out = [...dates]
     .filter((d) => { const diff = (utcDay(d) - r) / DAY_MS; return diff >= -7 && diff <= 120; })
     .sort();
+  return { dates: out, onlyWorked: mentions.length > 0 && tags.every((t) => t === 'worked') };
 }
 
 /** Leave days for a mail: the dates it names; else today/tomorrow/yesterday
  *  words; else the day it was received. */
 export function leaveDatesFromMail(text: string, receivedAt: Date): { dates: string[]; explicit: boolean } {
-  const explicit = extractExplicitLeaveDates(text, receivedAt);
-  if (explicit.length) return { dates: explicit, explicit: true };
+  const named = extractExplicitLeaveDates(text, receivedAt);
+  if (named.dates.length) return { dates: named.dates, explicit: true };
+  // Only days worked are named ("I worked on December 21") -- no leave day.
+  if (named.onlyWorked) return { dates: [], explicit: true };
   const received = istDay(receivedAt);
   if (/\bday after tomorrow\b/i.test(text)) return { dates: [addDays(received, 2)], explicit: false };
   if (/\btomorrow\b/i.test(text) && !/\btoday\b/i.test(text)) return { dates: [addDays(received, 1)], explicit: false };
