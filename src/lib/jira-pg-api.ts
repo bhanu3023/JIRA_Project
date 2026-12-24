@@ -7432,9 +7432,20 @@ async function syncNewJiraComments(
   resolveAuthor: (jiraUser: any) => Promise<string | null>,
 ): Promise<number> {
   if (!Array.isArray(jiraComments) || jiraComments.length === 0) return 0;
-  const { rows } = await pool.query<{ createdAt: Date }>(
-    `SELECT "createdAt" FROM comments WHERE "issueId" = $1`, [issueId]);
+  const { rows } = await pool.query<{ createdAt: Date; body: string }>(
+    `SELECT "createdAt", body FROM comments WHERE "issueId" = $1`, [issueId]);
   const have = new Set(rows.map((r) => new Date(r.createdAt).getTime()));
+  // Second guard: same TEXT already on the ticket. Older migrations stored
+  // comments with other timestamps (or as plain text instead of HTML), so
+  // the instant alone can't be trusted to spot them.
+  const commentText = (html: string) => String(html || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .slice(0, 500);
+  const haveText = new Set(rows.map((r) => commentText(r.body)).filter(Boolean));
   let added = 0;
   for (const jc of jiraComments) {
     if (!jc?.created) continue;
@@ -7442,6 +7453,9 @@ async function syncNewJiraComments(
     if (!Number.isFinite(createdAt.getTime()) || have.has(createdAt.getTime())) continue;
     const body = typeof jc.body === 'object' ? adfNodeToHtml(jc.body) : String(jc.body || '');
     if (!body.trim()) continue;
+    const text = commentText(body);
+    if (text && haveText.has(text)) continue;
+    haveText.add(text);
     const authorId = await resolveAuthor(jc.author).catch(() => null);
     await db.comment.create({
       data: {
