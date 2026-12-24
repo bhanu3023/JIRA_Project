@@ -7417,6 +7417,48 @@ function getUpdatedSyncJqlFloor(checkpointYyyyMmDd: string): string {
 // else: never issue_history, comments, attachments, or any of this app's
 // own department/queue/SLA state (current_department, dept_statuses,
 // dept_sla_log, sla_snapshot, sla_waivers, etc).
+// Copies Jira comments that this app doesn't have yet onto a local ticket.
+// The periodic refresh used to update only the ticket's fields, so a reply
+// that Jira added as a COMMENT on an existing ticket never showed up here.
+// Confirmed for real: PSM-2689 / CF-36597 ("Test email") -- the reply
+// "Testing" was 1 comment in Jira, 0 in the app; PSM-2617 had 4 vs 1.
+// Already-present = same ticket + same creation instant: every import path
+// (importIssueFromJira, the admin comment sync) stores Jira's own
+// jc.created as the comment's createdAt, and the app never sends its own
+// comments to Jira, so this can't double anything. Never deletes.
+async function syncNewJiraComments(
+  issueId: string,
+  jiraComments: any[],
+  resolveAuthor: (jiraUser: any) => Promise<string | null>,
+): Promise<number> {
+  if (!Array.isArray(jiraComments) || jiraComments.length === 0) return 0;
+  const { rows } = await pool.query<{ createdAt: Date }>(
+    `SELECT "createdAt" FROM comments WHERE "issueId" = $1`, [issueId]);
+  const have = new Set(rows.map((r) => new Date(r.createdAt).getTime()));
+  let added = 0;
+  for (const jc of jiraComments) {
+    if (!jc?.created) continue;
+    const createdAt = new Date(parseJiraTimestamp(jc.created));
+    if (!Number.isFinite(createdAt.getTime()) || have.has(createdAt.getTime())) continue;
+    const body = typeof jc.body === 'object' ? adfNodeToHtml(jc.body) : String(jc.body || '');
+    if (!body.trim()) continue;
+    const authorId = await resolveAuthor(jc.author).catch(() => null);
+    await db.comment.create({
+      data: {
+        id: rid(), body, issueId,
+        authorId,
+        authorName: jc.author?.displayName ?? null,
+        authorEmail: null,
+        createdAt,
+        updatedAt: jc.updated ? new Date(parseJiraTimestamp(jc.updated)) : createdAt,
+      },
+    });
+    have.add(createdAt.getTime());
+    added++;
+  }
+  return added;
+}
+
 async function refreshSyncProjectIssue(localKey: string): Promise<boolean> {
   try {
     const existing = await pool.query(
@@ -7430,7 +7472,7 @@ async function refreshSyncProjectIssue(localKey: string): Promise<boolean> {
     if (!row) return false; // not imported yet -- let the new-ticket loop handle it
 
     const creds = await getJiraCredentials();
-    const fields = `summary,issuetype,priority,status,assignee,reporter,parent,labels,updated,resolutiondate,${JIRA_CUSTOM_FIELDS}`;
+    const fields = `summary,issuetype,priority,status,assignee,reporter,parent,labels,updated,resolutiondate,comment,${JIRA_CUSTOM_FIELDS}`;
     const res = await fetch(`${creds.base}/rest/api/3/issue/${localKey}?fields=${fields}`, {
       headers: { Authorization: creds.authHdr, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
@@ -7523,6 +7565,10 @@ async function refreshSyncProjectIssue(localKey: string): Promise<boolean> {
         [slaBreach.breached, slaBreach.dueAt, slaBreach.startAt, row.id]
       );
     }
+    try {
+      const added = await syncNewJiraComments(row.id, f.comment?.comments || [], resolveByDisplayName);
+      if (added > 0) console.log(`[Jira comment sync] ${localKey}: added ${added} new comment(s) from Jira`);
+    } catch (e: any) { console.error('[Jira comment sync]', localKey, e?.message || e); }
     return true;
   } catch (e) {
     console.error('[refreshSyncProjectIssue] error:', localKey, e);
@@ -7550,7 +7596,7 @@ async function refreshCfitsIssue(cfitsKey: string): Promise<boolean> {
     if (!row) return false;
 
     const creds = await getJiraCredentials();
-    const fields = `summary,issuetype,priority,status,assignee,reporter,labels,updated,resolutiondate,${JIRA_CUSTOM_FIELDS}`;
+    const fields = `summary,issuetype,priority,status,assignee,reporter,labels,updated,resolutiondate,comment,${JIRA_CUSTOM_FIELDS}`;
     const res = await fetch(`${creds.base}/rest/api/3/issue/${cfitsKey}?fields=${fields}`, {
       headers: { Authorization: creds.authHdr, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
@@ -7631,6 +7677,10 @@ async function refreshCfitsIssue(cfitsKey: string): Promise<boolean> {
         [slaBreach.breached, slaBreach.dueAt, slaBreach.startAt, row.id]
       );
     }
+    try {
+      const added = await syncNewJiraComments(row.id, f.comment?.comments || [], resolveByDisplayName);
+      if (added > 0) console.log(`[Jira comment sync] ${cfitsKey}: added ${added} new comment(s) from Jira`);
+    } catch (e: any) { console.error('[Jira comment sync]', cfitsKey, e?.message || e); }
     return true;
   } catch (e) {
     console.error('[refreshCfitsIssue] error:', cfitsKey, e);
@@ -7829,6 +7879,31 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
     ...SYNC_PROJECTS.map(({ prefix, jiraProject }) => ({ prefix, jiraProject, refreshFn: refreshSyncProjectIssue })),
     { prefix: 'CFITS', jiraProject: CFITS_JIRA_PROJECT, refreshFn: refreshCfitsIssue },
   ];
+  // Recent changes first. The checkpointed pass below walks the backlog
+  // oldest-first (it was months behind -- PSM at July, L2B at March), so a
+  // reply added in Jira today could wait hours before reaching the app.
+  // Each run now refreshes everything changed in the last 15 minutes
+  // first (runs are every 5 min, so this overlaps safely); it doesn't move
+  // the backlog checkpoint.
+  for (const { prefix, jiraProject, refreshFn } of changedCatchupTargets) {
+    const recentJql = encodeURIComponent(`project = ${jiraProject} AND updated >= "-15m" ORDER BY updated DESC`);
+    const res = await fetch(`${creds.base}/rest/api/3/search/jql?jql=${recentJql}&maxResults=50&fields=updated`, {
+      headers: { Authorization: creds.authHdr, Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    }).catch((e) => { errors.push(`${prefix} (recent): search fetch failed: ${e?.message || e}`); return null; });
+    if (!res) continue;
+    if (!res.ok) { errors.push(`${prefix} (recent): search HTTP ${res.status}`); continue; }
+    const data: any = await res.json().catch(() => null);
+    for (const ji of (data?.issues || [])) {
+      try {
+        if (await refreshFn(ji.key)) refreshed.push(ji.key);
+      } catch (e: any) {
+        errors.push(`${ji.key} (recent): ${e?.message || e}`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
   const perProjectChangedBudget = Math.max(1, Math.floor(maxPerRun / changedCatchupTargets.length));
   for (const { prefix, jiraProject, refreshFn } of changedCatchupTargets) {
     let projectBudget = perProjectChangedBudget;
