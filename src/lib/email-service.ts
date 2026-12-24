@@ -1117,7 +1117,13 @@ export function startImapPoller(
 
         const from    = gm.from?.emailAddress?.address || 'unknown@sender.com';
         const to      = gm.toRecipients?.[0]?.emailAddress?.address || config.address;
-        const cc      = (gm.ccRecipients || []).map((r: any) => r.emailAddress?.address).filter(Boolean).join(', ');
+        // Every recipient except the first To goes in cc, so the webhook can
+        // recognise a team address (e.g. a distribution list mapped to a
+        // queue) even when it isn't the first To recipient.
+        const cc      = [
+          ...(gm.toRecipients || []).slice(1),
+          ...(gm.ccRecipients || []),
+        ].map((r: any) => r.emailAddress?.address).filter(Boolean).join(', ');
         const subject = gm.subject || '(no subject)';
 
         if (isAutomatedNotificationEmail(subject, from)) {

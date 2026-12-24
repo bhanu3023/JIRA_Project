@@ -581,6 +581,41 @@ export async function POST(req: NextRequest) {
     console.error('[EmailReceive] DB lookup failed:', e);
   }
 
+  // 1b2. Team addresses with no mailbox of their own (distribution lists).
+  // Their mail is copied into each member's mailbox, which the pollers
+  // already read -- but the "to" address (the list) had no queue mapped,
+  // so every such email was dropped as "Space not found". Confirmed for
+  // real: presalesteam (a DL, no mailbox) reached vimalesh/vignesh/nivas'
+  // inboxes and was thrown away, while Pre-Sales tickets came only from an
+  // old Jira automation that drops replies. email_aliases maps a list
+  // address to a space + queue. Checked against every recipient (To + Cc),
+  // and used whenever the direct address doesn't lead to a real space
+  // (a personal mailbox's own row points at a space that doesn't exist).
+  let isListAlias = false;
+  const ccAddresses = cc.split(',').map((a) => extractEmail(a)).filter((a) => a.includes('@'));
+  const resolveListAlias = async (): Promise<boolean> => {
+    try {
+      const { pgPool: pool } = await import('@/lib/pg-pool');
+      await pool.query(`CREATE TABLE IF NOT EXISTS email_aliases (
+        address TEXT PRIMARY KEY, space_key TEXT NOT NULL, department TEXT, created_at TIMESTAMPTZ DEFAULT NOW())`);
+      const candidates = Array.from(new Set([toAddress, ...ccAddresses].filter(Boolean)));
+      const r = await pool.query(
+        `SELECT address, space_key, department FROM email_aliases WHERE LOWER(address) = ANY($1::text[]) LIMIT 1`,
+        [candidates]
+      );
+      if (!r.rows[0]) return false;
+      spaceKey = r.rows[0].space_key;
+      emailDepartment = r.rows[0].department || null;
+      isListAlias = true;
+      console.log(`[EmailReceive] Team address ${r.rows[0].address} -> space ${spaceKey}${emailDepartment ? ` dept:${emailDepartment}` : ''}`);
+      return true;
+    } catch (e) {
+      console.error('[EmailReceive] email_aliases lookup failed:', e);
+      return false;
+    }
+  };
+  if (!spaceKey) await resolveListAlias();
+
   // 1c. Fall back to mock store if DB had no match
   if (!spaceKey && mockSpaceKey) {
     spaceKey = mockSpaceKey;
@@ -594,10 +629,19 @@ export async function POST(req: NextRequest) {
   }
 
   // ── 2. Verify the space exists in PostgreSQL ──────────────────────────────
-  const space = await db.space.findFirst({
+  let space = await db.space.findFirst({
     where: { key: { equals: spaceKey, mode: 'insensitive' } },
     include: { statuses: { orderBy: { order: 'asc' } } },
   });
+  // The direct address led nowhere real (e.g. a personal mailbox whose own
+  // row points at a non-existent space) -- a team address among the
+  // recipients may still map this email to a queue.
+  if (!space && !isListAlias && await resolveListAlias()) {
+    space = await db.space.findFirst({
+      where: { key: { equals: spaceKey, mode: 'insensitive' } },
+      include: { statuses: { orderBy: { order: 'asc' } } },
+    });
+  }
 
   if (!space) {
     console.error(`[EmailWebhook] Space not found for key "${spaceKey}" (to: ${toAddress})`);
@@ -693,12 +737,19 @@ export async function POST(req: NextRequest) {
       try {
         const { pgPool: p } = await import('@/lib/pg-pool');
         const likeArg = '%' + baseSubject.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+        // When the email belongs to a queue (e.g. Pre-Sales-Team), only match
+        // tickets of that queue -- a ticket moved on to another team still
+        // counts via original_dept.
+        const deptLetters = emailDepartment ? emailDepartment.toLowerCase().replace(/[^a-z]/g, '') : null;
         const res = await p.query(
           `SELECT i.key, i.summary FROM issues i JOIN spaces s ON i."spaceId" = s.id
            WHERE s.key = $1 AND LOWER(i.summary) LIKE $2
              AND i."createdAt" > NOW() - INTERVAL '60 days'
+             AND ($3::text IS NULL
+                  OR LOWER(REGEXP_REPLACE(COALESCE(i.current_department, ''), '[^a-zA-Z]', '', 'g')) IN ($3, REGEXP_REPLACE($3, 'team$', ''))
+                  OR LOWER(REGEXP_REPLACE(COALESCE(i.original_dept, ''), '[^a-zA-Z]', '', 'g')) IN ($3, REGEXP_REPLACE($3, 'team$', '')))
            ORDER BY i."createdAt" ASC LIMIT 50`,
-          [sk, likeArg]
+          [sk, likeArg, deptLetters]
         );
         const match = res.rows.find((r: any) => normalizeSubject(r.summary) === baseSubject);
         if (match) {
@@ -1233,7 +1284,9 @@ export async function POST(req: NextRequest) {
   console.log(`[EmailWebhook] Created ${issueKey} in space ${sk} from ${fromEmail} (msgId: ${messageId || 'none'})`);
 
   // ── 5. Send auto-reply via Microsoft Graph API (no SMTP needed) ──────────
-  sendGraphAutoReply({
+  // Not for a team distribution list: it has no mailbox to send from, and
+  // nobody asked for customer acknowledgements on it.
+  if (!isListAlias) sendGraphAutoReply({
     toAddress, fromEmail: from, subject, issueKey, sk,
     messageId: messageId || undefined,
   }).catch(err => console.error('[EmailWebhook] Auto-reply error:', err));

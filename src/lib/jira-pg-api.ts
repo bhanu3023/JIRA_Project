@@ -7768,7 +7768,21 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
   const errors: string[] = [];
   const creds = await getJiraCredentials();
   await seedQaSyncCheckpointIfMissing();
-  for (const { prefix, jiraProject, defaultDepartment } of SYNC_PROJECTS) {
+  // Pre-Sales tickets come from the team's email list once it is mapped to
+  // the Pre-Sales-Team queue (email_aliases, see /api/email/receive): the
+  // app then creates the ticket from the first email and adds every reply
+  // as a comment. From that moment the old Jira PSM copy must stop, or
+  // every Pre-Sales email becomes two tickets. Until the mapping exists the
+  // Jira copy keeps running, so there is never a gap.
+  let activeSyncProjects = SYNC_PROJECTS;
+  try {
+    const a = await pool.query(
+      `SELECT 1 FROM email_aliases
+        WHERE LOWER(REGEXP_REPLACE(COALESCE(department, ''), '[^a-zA-Z]', '', 'g')) IN ('presales', 'presalesteam')
+        LIMIT 1`);
+    if (a.rows.length) activeSyncProjects = SYNC_PROJECTS.filter((p) => p.prefix !== 'PSM');
+  } catch { /* table not created yet -> keep the Jira copy */ }
+  for (const { prefix, jiraProject, defaultDepartment } of activeSyncProjects) {
     if (imported.length + errors.length >= maxPerRun) break;
     let checkpoint = await getSyncCheckpoint(prefix);
     let pageToken: string | undefined;
@@ -7906,7 +7920,7 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
   // slow its OWN progress, but can never block another project's turn.
   const refreshed: string[] = [];
   const changedCatchupTargets: { prefix: string; jiraProject: string; refreshFn: (key: string) => Promise<boolean> }[] = [
-    ...SYNC_PROJECTS.map(({ prefix, jiraProject }) => ({ prefix, jiraProject, refreshFn: refreshSyncProjectIssue })),
+    ...activeSyncProjects.map(({ prefix, jiraProject }) => ({ prefix, jiraProject, refreshFn: refreshSyncProjectIssue })),
     { prefix: 'CFITS', jiraProject: CFITS_JIRA_PROJECT, refreshFn: refreshCfitsIssue },
   ];
   // Recent changes first. The checkpointed pass below walks the backlog
