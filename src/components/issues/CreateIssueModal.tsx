@@ -670,6 +670,18 @@ export default function CreateIssueModal({ spaceKey, statuses, members, initialD
           ? { department: initialDept }
           : {}),
       });
+      // Pre-Sales reply guard (server side): a "Re:"/"Fw:" on an existing
+      // Pre-Sales thread was added as a comment on that ticket instead of
+      // creating a duplicate. Don't touch the existing ticket's fields.
+      if ((newIssue as any)?.mergedAsComment) {
+        const key = (newIssue as any)?.cfKey ?? newIssue?.key ?? 'the existing ticket';
+        setPostCreateWarning({
+          issue: newIssue,
+          text: `This is a reply on an existing Pre-Sales thread, so it was added as a comment on ${key} instead of creating a duplicate ticket.`,
+        });
+        leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       // Save custom field values -- count failures instead of swallowing them.
       const failedFields: string[] = [];
       if (newIssue?.id) {

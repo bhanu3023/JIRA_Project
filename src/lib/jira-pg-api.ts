@@ -12648,6 +12648,73 @@ async function _handleJiraPgApi(
       } catch { /* non-critical */ }
     }
 
+    // Pre-Sales-Team reply guard. The presalesteam DL is not read by the
+    // app's own email intake, so every "Re:"/"Fw:" reply on a customer
+    // thread was being created as a brand-new ticket through this endpoint.
+    // Confirmed for real: "Re: Cloudfuze: MQ <> TPL O365 Integration SOW"
+    // x4 and "Re: IMP - URGENT | Custom request" x3 (Dec 21-22). A reply
+    // whose subject matches an existing Pre-Sales ticket in the same space
+    // (last 60 days) is now added to that ticket as a comment instead, and
+    // the existing ticket is returned. body.forceNew === true skips this.
+    {
+      const presalesLetters = (s: unknown) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+      const isPresalesCreate = ['presales', 'presalesteam'].includes(presalesLetters(body.department));
+      const rawSummary = String(body.summary || '');
+      const isReply = /^\s*(re|fw|fwd)\s*:/i.test(rawSummary);
+      const normSubject = rawSummary
+        .replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '')
+        .replace(/\s*\[[^\]]*\]\s*$/, '')
+        .trim()
+        .toLowerCase();
+      if (isPresalesCreate && isReply && !body.parentKey && body.forceNew !== true && normSubject.length >= 5) {
+        try {
+          const match = await pool.query<{ id: string; key: string }>(
+            `SELECT id, key FROM issues
+              WHERE "spaceId" = $1
+                AND "createdAt" > NOW() - INTERVAL '60 days'
+                AND (LOWER(REGEXP_REPLACE(COALESCE(current_department, ''), '[^a-zA-Z]', '', 'g')) IN ('presales', 'presalesteam')
+                  OR LOWER(REGEXP_REPLACE(COALESCE(original_dept, ''), '[^a-zA-Z]', '', 'g')) IN ('presales', 'presalesteam'))
+                AND LOWER(TRIM(REGEXP_REPLACE(REGEXP_REPLACE(summary, '^\\s*((re|fw|fwd)\\s*:\\s*)+', '', 'i'), '\\s*\\[[^\\]]*\\]\\s*$', ''))) = $2
+              ORDER BY "createdAt" ASC
+              LIMIT 1`,
+            [sp.id, normSubject]
+          );
+          const target = match.rows[0];
+          if (target) {
+            const reporterUser = resolvedReporterId
+              ? await db.user.findUnique({ where: { id: resolvedReporterId }, select: { id: true, displayName: true, firstName: true, lastName: true, email: true } })
+              : null;
+            const commentBody = body.description
+              ? sanitizeRichText(String(body.description))
+              : `<p>${rawSummary.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] as string))}</p>`;
+            await db.comment.create({
+              data: {
+                id: rid(),
+                body: commentBody || '(empty)',
+                issueId: target.id,
+                authorId: reporterUser?.id ?? null,
+                authorName: reporterUser ? (reporterUser.displayName || [reporterUser.firstName, reporterUser.lastName].filter(Boolean).join(' ') || null) : null,
+                authorEmail: reporterUser?.email ?? null,
+                createdAt: new Date(),
+              },
+            });
+            await pool.query(`UPDATE issues SET "updatedAt" = NOW() WHERE id = $1`, [target.id]).catch(() => {});
+            const existingIssue = await db.issue.findUnique({
+              where: { id: target.id },
+              include: { status: true, assignee: true, reporter: true, space: { select: { key: true, name: true } } },
+            });
+            if (existingIssue) {
+              console.log(`[Presales reply guard] "${rawSummary.slice(0, 80)}" added as comment on ${target.key}`);
+              return json({ ...formatIssue(existingIssue), mergedAsComment: true });
+            }
+          }
+        } catch (e: any) {
+          // Never block ticket creation because of the guard itself.
+          console.error('[Presales reply guard]', e?.message || e);
+        }
+      }
+    }
+
     // If jiraKey provided: try to update existing issue instead of creating a duplicate
     if (body.jiraKey) {
       const existingKey = String(body.jiraKey).toUpperCase();
