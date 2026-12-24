@@ -823,7 +823,10 @@ export function startImapPoller(
   // waiting for /api/email/reconnect to be called first.
   if (!(globalThis as any).__processedMsgIdsLoaded) {
     (globalThis as any).__processedMsgIdsLoaded = true;
-    (async () => {
+    // Pollers wait for this (see pollViaGraphApi) so that right after a
+    // restart they don't re-download and re-send every message of the last
+    // 3 days in every mailbox before the "already handled" list is loaded.
+    (globalThis as any).__processedMsgIdsReady = (async () => {
       const { pgPool: pool } = await import('@/lib/pg-pool');
       try {
         await pool.query(`
@@ -832,7 +835,10 @@ export function startImapPoller(
             processed_at TIMESTAMPTZ DEFAULT NOW()
           )
         `);
-        const res = await pool.query(`SELECT message_id FROM processed_emails`);
+        // Pollers only look at the last 3 days of mail, so only recent ids
+        // matter -- loading the whole (ever-growing) table on every start
+        // was pure waste.
+        const res = await pool.query(`SELECT message_id FROM processed_emails WHERE processed_at > NOW() - INTERVAL '7 days'`);
         const ids = (globalThis as any).__processedMsgIds as Set<string>;
         res.rows.forEach((r: any) => { if (r.message_id) ids.add(r.message_id); });
         console.log(`[EmailPoller] Bootstrapped ${res.rows.length} processed message IDs from DB`);
@@ -1073,12 +1079,20 @@ export function startImapPoller(
   async function pollViaGraphApi(token: string, appOnly = false) {
     const base = appOnly ? `/users/${encodeURIComponent(config.imap.user)}` : '/me';
     try {
+      const ready = (globalThis as any).__processedMsgIdsReady as Promise<void> | undefined;
+      if (ready) await ready;
       const since = new Date(); since.setDate(since.getDate() - 3);
       const sinceStr = since.toISOString();
       const url = `https://graph.microsoft.com/v1.0${base}/mailFolders/Inbox/messages` +
         `?$top=25&$orderby=receivedDateTime desc` +
         `&$filter=receivedDateTime ge ${sinceStr}` +
-        `&$select=id,subject,from,toRecipients,ccRecipients,body,internetMessageId,receivedDateTime,hasAttachments,internetMessageHeaders,conversationId`;
+        // List WITHOUT body/headers: this runs every 30s for every connected
+        // mailbox, and almost every message in the list was already handled.
+        // Pulling 25 full HTML bodies per mailbox per cycle (thousands every
+        // 30s across all mailboxes) kept the app process busy parsing mail
+        // and made every click in the app slow. Body and headers are fetched
+        // below only for messages that are actually new.
+        `&$select=id,subject,from,toRecipients,ccRecipients,internetMessageId,receivedDateTime,hasAttachments,conversationId`;
 
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
@@ -1105,13 +1119,34 @@ export function startImapPoller(
         const to      = gm.toRecipients?.[0]?.emailAddress?.address || config.address;
         const cc      = (gm.ccRecipients || []).map((r: any) => r.emailAddress?.address).filter(Boolean).join(', ');
         const subject = gm.subject || '(no subject)';
-        let   body    = gm.body?.content || subject;
 
         if (isAutomatedNotificationEmail(subject, from)) {
           console.log(`[EmailPoller] Graph: skipping automated notification "${subject}" from ${from}`);
           processedIds.add(msgId);
           continue;
         }
+
+        // New message: now fetch its body and threading headers.
+        if (gm.id) {
+          try {
+            const dRes = await fetch(
+              `https://graph.microsoft.com/v1.0${base}/messages/${gm.id}?$select=body,internetMessageHeaders`,
+              { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
+            );
+            if (dRes.ok) {
+              const d = await dRes.json();
+              gm.body = d.body;
+              gm.internetMessageHeaders = d.internetMessageHeaders;
+            } else {
+              console.warn(`[EmailPoller] Graph: body fetch ${dRes.status} for "${subject}" -- will retry next cycle`);
+              continue;
+            }
+          } catch {
+            console.warn(`[EmailPoller] Graph: body fetch failed for "${subject}" -- will retry next cycle`);
+            continue;
+          }
+        }
+        let   body    = gm.body?.content || subject;
 
         // ── Fetch inline images and embed as data: URLs ─────────────────────
         // Graph body.content contains <img src="cid:..."> for inline images.
