@@ -11445,8 +11445,15 @@ async function _handleJiraPgApi(
           // concern above). Everything else keeps the global-status match.
           const snapSql = `SELECT 1 FROM jsonb_each(COALESCE(i.dept_statuses, '{}'::jsonb)) ds(k, v)
                  WHERE LOWER(ds.k) = LOWER($2) AND jsonb_typeof(ds.v) = 'object' AND COALESCE(ds.v->>'name', '') <> ''`;
+          // ...unless the ticket is really closed: a done global status wins
+          // over the queue snapshot. Reopening from a queue status syncs the
+          // global status back to not-done (see the queueStatusId PATCH
+          // handler), so done-global + "Open" snapshot means the snapshot is
+          // stale (closed by another path, e.g. Jira sync or bulk resolve).
+          // Confirmed: QA -> All Tickets, Status Open showed CF-9914/CF-9073/
+          // CF-9024 (Nov/Dec 2025) as Open.
           deptExtraClauses.push(`(CASE
-              WHEN LOWER(i.current_department) = LOWER($2) AND EXISTS (${snapSql})
+              WHEN LOWER(i.current_department) = LOWER($2) AND COALESCE(s.category, '') <> 'done' AND EXISTS (${snapSql})
                 THEN EXISTS (${snapSql} AND LOWER(ds.v->>'name') = ANY($${statusParamIdx}::text[]))
               ELSE ${globalStatusClause}
             END)`);

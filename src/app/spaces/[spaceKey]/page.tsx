@@ -1414,7 +1414,13 @@ function SpaceDetailContent() {
   // The status a row shows: its current department's own queue status
   // (dept_statuses) when there is one, else the global status. Shared by the
   // table's Status cell and the Status filter so the two always agree.
+  // A ticket whose real (global) status is done is closed, whatever its
+  // queue snapshot still says: reopening from a queue syncs the global
+  // status back to not-done, so done-global + "Open" snapshot is a stale
+  // snapshot (closed by another path, e.g. Jira sync or bulk resolve) --
+  // it showed old, closed tickets as "Open" (CF-9914, CF-9073 in QA).
   const displayStatusOf = (issue: any) => {
+    if (issue?.status?.category === 'done') return getIssueStatus(issue);
     const deptStatusMap: Record<string, any> = issue?.dept_statuses || {};
     const curDept: string = issue?.current_department || '';
     return (curDept && deptStatusMap[curDept]) ? deptStatusMap[curDept] : getIssueStatus(issue);
