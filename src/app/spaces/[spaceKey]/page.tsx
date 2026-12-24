@@ -598,6 +598,13 @@ function SpaceDetailContent() {
       'fixDescription','customerName','clientName','projectManager','manageClientName','customerPlan']);
     ADDABLE_FILTER_DEFS.forEach(({ id: fieldId }) => {
       if (!textFields.has(fieldId)) return;
+      // Only load a field's options when its filter menu is actually open
+      // (or the filter is already applied). This used to fire 11 requests
+      // -- one per text field -- every time a queue opened or the
+      // department changed, competing with the ticket list itself for
+      // dropdowns most people never open. Results stay cached per field.
+      const wanted = !!filters[fieldId] || (!!openFilter && (openFilter === fieldId || filterCategory === fieldId));
+      if (!wanted) return;
       const cacheKey = `${fieldId}::${effectiveDept}`;
       if (serverFieldOptions[cacheKey]) return; // already loaded
       if (fieldValuesInFlight.current.has(cacheKey)) return; // already fetching
@@ -613,7 +620,7 @@ function SpaceDetailContent() {
         .catch(() => {})
         .finally(() => { fieldValuesInFlight.current.delete(cacheKey); });
     });
-  }, [spaceKey, effectiveDept]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [spaceKey, effectiveDept, openFilter, filterCategory, filters]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load persisted columns once spaceKey is known
   useEffect(() => {
