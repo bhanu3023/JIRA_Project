@@ -2048,19 +2048,27 @@ const getWorklogDigestCc = () => getWorklogDigestList(WORKLOG_DIGEST_CC_KEY, WOR
 // mailbox (app_settings 'worklog_leave_mailbox', default below) with the
 // tenant-wide Graph app-only token, keep mails from roster members that look
 // like leave mails, and work out who was on leave on the digest day:
-//  - with OPENAI_API_KEY / ANTHROPIC_API_KEY: the model reads each mail and
-//    gives the leave dates ("tomorrow", "24th-26th", half day, not-a-leave);
-//  - otherwise (or if that call fails): the mail's received date in IST is
-//    the leave day.
+//  - The leave days are the dates the mail NAMES ("December 30 and 31",
+//    "24th-26th Dec", "30/12/2026", "this Friday" -- see leave-dates.ts),
+//    never just the day it arrived: a mail sent on the 23rd planning leave
+//    for the 30th and 31st marks the 30th and 31st. Only a mail that names
+//    no date falls back to today/tomorrow/yesterday words, then the day it
+//    was received (IST).
+//  - With OPENAI_API_KEY / ANTHROPIC_API_KEY the model also decides whether
+//    it really is the sender's own leave and whether it's a half day; the
+//    dates the mail names still win over the model's dates.
 // Any failure returns no leaves -- the digest is then sent as before.
 const WORKLOG_LEAVE_MAILBOX_KEY = 'worklog_leave_mailbox';
 const WORKLOG_LEAVE_DEFAULT_MAILBOX = 'bharath.tummaganti@cloudfuze.com';
-// How far back to look for mails announcing leave in advance.
-const WORKLOG_LEAVE_LOOKBACK_DAYS = 3;
+// How far back to look for mails announcing leave in advance (planned
+// leave is often mailed a week or more ahead).
+const WORKLOG_LEAVE_LOOKBACK_DAYS = 30;
+// Mails with no date in them only count near the day they arrived.
+const WORKLOG_LEAVE_UNDATED_WINDOW_DAYS = 3;
 // Pre-filter: a mail must look like a leave mail before it's considered.
 const LEAVE_SUBJECT_RE = /\b(leave|sick|off today|day off|absent|not available|unavailable|unwell|ooo|out of office|half[\s-]?day|holiday|not feeling well|personal work)\b/i;
 // Stronger phrases, for the body text and for the no-AI rule.
-const LEAVE_STRONG_RE = /\b(on leave|taking (a )?leave|take (a )?leave|leave (for )?today|leave tomorrow|sick leave|casual leave|emergency leave|apply(ing)? (for )?leave|half[\s-]?day|first half|second half|day off|not feeling well|unwell|out of office|won'?t be available|will not be available|not be available today)\b/i;
+const LEAVE_STRONG_RE = /\b(on leave|planned leave|leave request|request(ing)? (for )?(a )?(planned )?leave|taking (a )?leave|take (a )?leave|leave (for )?today|leave tomorrow|sick leave|casual leave|emergency leave|apply(ing)? (for )?leave|half[\s-]?day|first half|second half|day off|not feeling well|unwell|out of office|won'?t be available|will not be available|not be available today)\b/i;
 const HALF_DAY_RE = /\b(half[\s-]?day|first half|second half)\b/i;
 const REPLY_SUBJECT_RE = /^\s*(re|fw|fwd)\s*:/i;
 
@@ -2085,11 +2093,11 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
     const params = new URLSearchParams({
       $filter: `receivedDateTime ge ${from.toISOString()} and receivedDateTime lt ${to.toISOString()}`,
       $select: 'id,from,subject,bodyPreview,receivedDateTime',
-      $top: '100',
+      $top: '250',
     });
     let url: string | null = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages?${params}`;
     const candidates: Array<{ id: string; email: string; subject: string; preview: string; receivedAt: Date }> = [];
-    for (let page = 0; url && page < 30; page++) {
+    for (let page = 0; url && page < 40; page++) {
       const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30000) });
       if (!res.ok) return { ...result, error: `Graph ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}` };
       const data: any = await res.json();
@@ -2107,6 +2115,41 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
     result.candidates = candidates.length;
     if (!candidates.length) return result;
 
+    // The 255-char preview can cut off the dates, so read each candidate's
+    // own text (uniqueBody: without the quoted thread, so a reply doesn't
+    // pick up the dates of the mail it quotes).
+    const bodies = new Map<string, string>();
+    for (let i = 0; i < candidates.length; i += 8) {
+      await Promise.all(candidates.slice(i, i + 8).map(async (c) => {
+        try {
+          const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages/${encodeURIComponent(c.id)}?$select=uniqueBody`, {
+            headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.body-content-type="text"' },
+            signal: AbortSignal.timeout(20000),
+          });
+          if (r.ok) {
+            const j: any = await r.json();
+            const text = String(j?.uniqueBody?.content || '').replace(/\s+/g, ' ').trim();
+            if (text) bodies.set(c.id, text.slice(0, 4000));
+          }
+        } catch { /* fall back to the preview */ }
+      }));
+    }
+    const textOf = (c: (typeof candidates)[number]) => bodies.get(c.id) || c.preview;
+    const { leaveDatesFromMail } = await import('@/lib/leave-dates');
+    const dayMs = 24 * 3600_000;
+    const datesOf = new Map(candidates.map((c) => [c.id, leaveDatesFromMail(`${c.subject}\n${textOf(c)}`, c.receivedAt)]));
+    // Only mails that could be about the digest day: ones naming it, or
+    // undated ones that arrived near it (the model resolves relative words
+    // like "Monday" in those).
+    const relevant = candidates.filter((c) => {
+      const d = datesOf.get(c.id)!;
+      if (d.dates.includes(date)) return true;
+      if (d.explicit) return false;
+      const t = c.receivedAt.getTime();
+      return t >= dayStart.getTime() - WORKLOG_LEAVE_UNDATED_WINDOW_DAYS * dayMs && t < dayStart.getTime() + 2 * dayMs;
+    });
+    if (!relevant.length) return result;
+
     const add = (c: (typeof candidates)[number], kind: DigestLeaveKind) => {
       const cur = leaves.get(c.email);
       if (cur && (cur.kind === 'leave' || kind === 'half')) return; // full leave wins over half day
@@ -2119,26 +2162,34 @@ async function getLeavesForDigest(date: string, rosterEmails: string[]): Promise
       const wd = ist.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
       return `${ist.toISOString().slice(0, 10)} ${ist.toISOString().slice(11, 16)} (${wd})`;
     };
-    const verdicts = await classifyLeaveMails(candidates.map((c) => ({
-      id: c.id, from: c.email, receivedAtIst: istLabel(c.receivedAt), subject: c.subject, preview: c.preview,
+    const verdicts = await classifyLeaveMails(relevant.map((c) => ({
+      id: c.id, from: c.email, receivedAtIst: istLabel(c.receivedAt), subject: c.subject, preview: textOf(c),
     })));
 
     if (verdicts) {
       result.usedAi = true;
-      const byId = new Map(candidates.map((c) => [c.id, c]));
+      const byId = new Map(relevant.map((c) => [c.id, c]));
       for (const v of verdicts) {
         const c = byId.get(v.id);
-        if (c && v.isLeave && v.dates.includes(date)) add(c, v.halfDay ? 'half' : 'leave');
+        if (!c || !v.isLeave) continue;
+        // Dates the mail names win over the model's reading.
+        const named = datesOf.get(c.id)!;
+        const days = named.explicit ? named.dates : v.dates;
+        if (days.includes(date)) add(c, v.halfDay ? 'half' : 'leave');
       }
     } else {
-      // Timestamp rule: a leave mail received on the digest day (IST) means
-      // leave that day. Replies/forwards only count with a strong phrase in
-      // the body (so a manager's "Re: Leave today -- ok" isn't their leave).
-      for (const c of candidates) {
-        if (istDateString(c.receivedAt) !== date) continue;
-        const strong = LEAVE_STRONG_RE.test(c.subject) || LEAVE_STRONG_RE.test(c.preview);
-        if (REPLY_SUBJECT_RE.test(c.subject) ? !strong : !(strong || LEAVE_SUBJECT_RE.test(c.subject))) continue;
-        add(c, HALF_DAY_RE.test(`${c.subject} ${c.preview}`) ? 'half' : 'leave');
+      // No model: the mail's named dates (or, undated, its today/tomorrow
+      // words or the day it arrived) must include the digest day. Replies/
+      // forwards only count with a strong phrase in their own text (so a
+      // manager's "Re: Leave today -- ok" isn't their leave).
+      for (const c of relevant) {
+        if (!datesOf.get(c.id)!.dates.includes(date)) continue;
+        const text = textOf(c);
+        // A reply's subject is the original mail's ("Re: Planned leave
+        // request"), so for replies only their own text counts.
+        const ownStrong = LEAVE_STRONG_RE.test(text);
+        if (REPLY_SUBJECT_RE.test(c.subject) ? !ownStrong : !(ownStrong || LEAVE_STRONG_RE.test(c.subject) || LEAVE_SUBJECT_RE.test(c.subject))) continue;
+        add(c, HALF_DAY_RE.test(`${c.subject} ${text}`) ? 'half' : 'leave');
       }
     }
     return result;

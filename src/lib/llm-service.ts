@@ -206,13 +206,15 @@ export interface LeaveMailVerdict {
 function buildLeavePrompt(mails: LeaveMailInput[]): string {
   const list = mails.map((m) => JSON.stringify({
     id: m.id, from: m.from, received: m.receivedAtIst,
-    subject: truncate(m.subject, 200), body: truncate(m.preview, 600),
+    subject: truncate(m.subject, 200), body: truncate(m.preview, 1500),
   })).join('\n');
   return `Each line below is an email an employee sent to their manager. Decide for each whether the sender is telling us THEY are on leave (absent from work: leave, sick, day off, personal work, out of office) and on which calendar dates (India time).
 
 Rules:
 - Resolve relative words ("today", "tomorrow", "Monday", "this Friday") against the email's received date.
+- The leave days are the dates the email names, NOT the day it was sent: an email received on 2026-12-23 asking for leave on "December 30 and 31" means 2026-12-30 and 2026-12-31 only.
 - If no date is mentioned, the leave day is the received date.
+- Days the sender will be back / rejoin on are not leave days.
 - A date range means every day in the range.
 - isLeave is false for: someone else's leave, "back from leave", leave policy/holiday-list mails, approvals of other people's leave, work-from-home, or anything that is not the sender being absent.
 - halfDay is true only when the mail says half day / first half / second half / leaving early for part of the day.
