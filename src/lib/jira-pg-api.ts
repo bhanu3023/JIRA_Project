@@ -7426,11 +7426,22 @@ function getUpdatedSyncJqlFloor(checkpointYyyyMmDd: string): string {
 // (importIssueFromJira, the admin comment sync) stores Jira's own
 // jc.created as the comment's createdAt, and the app never sends its own
 // comments to Jira, so this can't double anything. Never deletes.
+const ENABLE_JIRA_COMMENT_COPY: boolean = false;
 async function syncNewJiraComments(
   issueId: string,
   jiraComments: any[],
   resolveAuthor: (jiraUser: any) => Promise<string | null>,
 ): Promise<number> {
+  // SWITCHED OFF. Copying Jira comments onto already-imported tickets kept
+  // adding second copies of old migrated comments (confirmed for real on
+  // L2B tickets, e.g. L2B-6358 +21): those were stored by older migrations
+  // with other timestamps, formatting AND author emails, so neither the
+  // time, text nor count guards could recognise them. Pre-Sales replies --
+  // the reason this was added -- now come straight from the presalesteam
+  // email list (email_aliases), so this isn't needed. Left as a no-op so
+  // nothing else changes; do not re-enable without a reliable Jira comment
+  // id stored on every imported comment.
+  if (ENABLE_JIRA_COMMENT_COPY !== true) return 0;
   if (!Array.isArray(jiraComments) || jiraComments.length === 0) return 0;
   const { rows } = await pool.query<{ createdAt: Date; body: string; authorEmail: string | null }>(
     `SELECT "createdAt", body, "authorEmail" FROM comments WHERE "issueId" = $1`, [issueId]);
