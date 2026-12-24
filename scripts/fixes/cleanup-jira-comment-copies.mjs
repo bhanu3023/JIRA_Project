@@ -44,8 +44,24 @@ if (rows.length > 40) console.log(`  ... and ${rows.length - 40} more`);
 if (!APPLY) {
   console.log('\nDRY RUN -- nothing deleted. Run again with --apply to delete exactly these.');
 } else if (rows.length) {
+  // Every deleted row is saved first, so this is fully reversible:
+  //   INSERT INTO comments SELECT * FROM comments_dup_backup_20261224;
   const ids = rows.map((r) => r.id);
-  const del = await pool.query(`DELETE FROM comments WHERE id = ANY($1::text[])`, [ids]);
-  console.log(`\nDeleted ${del.rowCount} duplicate comment(s). Originals kept.`);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE TABLE IF NOT EXISTS comments_dup_backup_20261224 (LIKE comments INCLUDING ALL)`);
+    const saved = await client.query(
+      `INSERT INTO comments_dup_backup_20261224 SELECT * FROM comments WHERE id = ANY($1::text[]) ON CONFLICT DO NOTHING`, [ids]);
+    const del = await client.query(`DELETE FROM comments WHERE id = ANY($1::text[])`, [ids]);
+    await client.query('COMMIT');
+    console.log(`\nSaved ${saved.rowCount} row(s) to comments_dup_backup_20261224, deleted ${del.rowCount} duplicate comment(s). Originals kept.`);
+    console.log('To undo: INSERT INTO comments SELECT * FROM comments_dup_backup_20261224;');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    console.error('Failed, nothing deleted:', e.message);
+  } finally {
+    client.release();
+  }
 }
 await pool.end();
