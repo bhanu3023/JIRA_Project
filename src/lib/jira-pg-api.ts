@@ -6608,6 +6608,36 @@ async function importJiraAttachments(issueId: string, jiraAttachments: any[], au
   }
 }
 
+// Jira tickets folded into an earlier local ticket as a comment instead of
+// being imported as their own ticket (Pre-Sales reply merge, below).
+let _jiraMergedTableReady: Promise<void> | null = null;
+function ensureJiraMergedTable(): Promise<void> {
+  if (!_jiraMergedTableReady) {
+    _jiraMergedTableReady = pool.query(
+      `CREATE TABLE IF NOT EXISTS jira_merged_duplicates (
+         jira_key TEXT PRIMARY KEY,
+         merged_into_key TEXT NOT NULL,
+         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+       )`
+    ).then(() => undefined).catch((e) => { _jiraMergedTableReady = null; throw e; });
+  }
+  return _jiraMergedTableReady;
+}
+async function getJiraMergedTarget(jiraKey: string): Promise<string | null> {
+  try {
+    await ensureJiraMergedTable();
+    const r = await pool.query<{ merged_into_key: string }>(
+      `SELECT merged_into_key FROM jira_merged_duplicates WHERE jira_key = $1 LIMIT 1`, [jiraKey]);
+    return r.rows[0]?.merged_into_key ?? null;
+  } catch { return null; }
+}
+async function recordJiraMerged(jiraKey: string, intoKey: string): Promise<void> {
+  await ensureJiraMergedTable();
+  await pool.query(
+    `INSERT INTO jira_merged_duplicates (jira_key, merged_into_key) VALUES ($1, $2) ON CONFLICT (jira_key) DO NOTHING`,
+    [jiraKey, intoKey]);
+}
+
 async function importIssueFromJira(localKey: string, opts?: { defaultDepartment?: string }): Promise<ReturnType<typeof formatIssue> | null> {
   try {
     const prefix = localKey.split('-')[0];
@@ -6618,6 +6648,24 @@ async function importIssueFromJira(localKey: string, opts?: { defaultDepartment?
     if (prefix === 'L1BOAR') return null;
 
     const jiraKey = localKey; // key prefix matches Jira project for all other boards
+
+    // A Jira ticket already folded into an earlier Pre-Sales ticket as a
+    // comment (see the reply-merge block in the create branch below) must
+    // never be imported as its own ticket later -- not by the periodic sync,
+    // not by the on-demand fallback. Return the ticket it was merged into.
+    const mergedInto = await getJiraMergedTarget(jiraKey);
+    if (mergedInto) {
+      const target = await db.issue.findUnique({
+        where: { key: mergedInto },
+        include: {
+          status: true, assignee: true, reporter: true,
+          space: { select: { key: true, name: true } },
+          comments: { include: { author: true }, orderBy: { createdAt: 'asc' } },
+          attachments: { orderBy: { createdAt: 'asc' } },
+        },
+      });
+      if (target) return formatIssue({ ...target, _links: [], history: [] });
+    }
 
     const creds = await getJiraCredentials();
     const fields = `summary,description,issuetype,priority,status,assignee,reporter,parent,labels,comment,attachment,created,updated,resolutiondate,${JIRA_CUSTOM_FIELDS}`;
@@ -6750,6 +6798,73 @@ async function importIssueFromJira(localKey: string, opts?: { defaultDepartment?
         );
       }
     } else {
+      // Pre-Sales reply merge. Jira's PSM project ("Automation for Jira")
+      // turns every reply on a customer email thread into a brand-new Jira
+      // ticket, and this sync then copied each one in as a new Pre-Sales
+      // ticket. Confirmed for real: 91 of 127 "Re:/Fw:" Pre-Sales tickets in
+      // 30 days were replies to an earlier ticket (e.g. "Re: Cloudfuze: MQ <>
+      // TPL O365 Integration SOW" x4 -> CF-36500). A reply whose subject
+      // matches an earlier Pre-Sales ticket in the same space (60 days) is
+      // now added to that ticket as a comment (with its attachments) and
+      // recorded, instead of becoming a duplicate ticket.
+      const isPresalesImport = prefix === 'PSM' || isPresalesDept(opts?.defaultDepartment);
+      const replySummary = String(f.summary || '');
+      if (isPresalesImport && /^\s*(re|fw|fwd)\s*:/i.test(replySummary)) {
+        const norm = replySummary
+          .replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, '')
+          .replace(/\s*\[[^\]]*\]\s*$/, '')
+          .trim()
+          .toLowerCase();
+        if (norm.length >= 5) {
+          try {
+            const createdAt = f.created ? new Date(f.created) : new Date();
+            const m = await pool.query<{ id: string; key: string }>(
+              `SELECT id, key FROM issues
+                WHERE "spaceId" = $1
+                  AND "createdAt" < $3
+                  AND "createdAt" > $3::timestamptz - INTERVAL '60 days'
+                  AND (LOWER(REGEXP_REPLACE(COALESCE(current_department, ''), '[^a-zA-Z]', '', 'g')) IN ('presales', 'presalesteam')
+                    OR LOWER(REGEXP_REPLACE(COALESCE(original_dept, ''), '[^a-zA-Z]', '', 'g')) IN ('presales', 'presalesteam'))
+                  AND LOWER(TRIM(REGEXP_REPLACE(REGEXP_REPLACE(summary, '^\\s*((re|fw|fwd)\\s*:\\s*)+', '', 'i'), '\\s*\\[[^\\]]*\\]\\s*$', ''))) = $2
+                ORDER BY "createdAt" ASC
+                LIMIT 1`,
+              [space.id, norm, createdAt]
+            );
+            const target = m.rows[0];
+            if (target) {
+              const descHtml = f.description ? (typeof f.description === 'object' ? adfNodeToHtml(f.description) : String(f.description)) : '';
+              await db.comment.create({
+                data: {
+                  id: rid(),
+                  body: descHtml || `<p>${replySummary.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] as string))}</p>`,
+                  issueId: target.id,
+                  authorId: reporterId,
+                  authorName: f.reporter?.displayName ?? null,
+                  authorEmail: null,
+                  createdAt,
+                },
+              });
+              await importJiraAttachments(target.id, f.attachment || [], creds.authHdr);
+              await recordJiraMerged(jiraKey, target.key);
+              await pool.query(`UPDATE issues SET "updatedAt" = GREATEST("updatedAt", $1) WHERE id = $2`, [createdAt, target.id]).catch(() => {});
+              console.log(`[Presales reply merge] Jira ${jiraKey} "${replySummary.slice(0, 80)}" added as comment on ${target.key}`);
+              const full = await db.issue.findUnique({
+                where: { id: target.id },
+                include: {
+                  status: true, assignee: true, reporter: true,
+                  space: { select: { key: true, name: true } },
+                  comments: { include: { author: true }, orderBy: { createdAt: 'asc' } },
+                  attachments: { orderBy: { createdAt: 'asc' } },
+                },
+              });
+              if (full) return formatIssue({ ...full, _links: [], history: [] });
+            }
+          } catch (e: any) {
+            // Never block the import because of the merge check itself.
+            console.error('[Presales reply merge]', jiraKey, e?.message || e);
+          }
+        }
+      }
       const created = await db.issue.create({
         data: {
           id: rid(), key: localKey,
