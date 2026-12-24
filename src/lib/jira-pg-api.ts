@@ -1431,17 +1431,53 @@ function richTextFingerprint(html: string): string {
 }
 
 // Find previously RESOLVED issues with a similar summary (to detect recurring issues)
+// Trigram index on LOWER(summary) so "similar tickets" lookups don't compare
+// the title against every ticket in the space one by one (seen live at up
+// to ~0.6s per lookup). Created once per process, CONCURRENTLY so it never
+// blocks ticket writes; the queries use the "%" operator, which is what can
+// use this index (a bare similarity() > x cannot).
+let summaryTrgmIndexReady: Promise<void> | null = null;
+function ensureSummaryTrgmIndex(): Promise<void> {
+  if (!summaryTrgmIndexReady) {
+    summaryTrgmIndexReady = pool
+      .query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_issues_summary_lower_trgm ON issues USING gin (LOWER(summary) gin_trgm_ops)`)
+      .then(() => undefined)
+      .catch((e: any) => { console.error('[Perf] trigram index on issues.summary not created:', e?.message || e); });
+  }
+  return summaryTrgmIndexReady;
+}
+
+// Runs a similarity query with pg_trgm's "%" threshold set for this query
+// only (SET LOCAL inside a transaction on one pooled connection), so other
+// queries sharing the pool keep the default.
+async function queryWithTrgmThreshold(threshold: number, sql: string, params: any[]) {
+  void ensureSummaryTrgmIndex();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL pg_trgm.similarity_threshold = ${Number(threshold)}`);
+    const res = await client.query(sql, params);
+    await client.query('COMMIT');
+    return res;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function findPreviouslyResolvedSimilar(spaceId: string, excludeId: string, summary: string): Promise<Array<{ key: string; cf_key: string; summary: string }>> {
   try {
     // Try pg_trgm similarity first (threshold 0.3) Ã¢â‚¬â€ only resolved/done tickets
-    const res = await pool.query(
+    const res = await queryWithTrgmThreshold(0.3,
       `SELECT i.key, i.cf_key, i.summary
        FROM issues i
        INNER JOIN statuses s ON s.id = i."statusId"
        WHERE i."spaceId" = $1
          AND i.id != $2
          AND s.category = 'done'
-         AND similarity(LOWER(i.summary), LOWER($3)) > 0.3
+         AND LOWER(i.summary) % LOWER($3)
        ORDER BY similarity(LOWER(i.summary), LOWER($3)) DESC
        LIMIT 3`,
       [spaceId, excludeId, summary]
@@ -12343,14 +12379,14 @@ async function _handleJiraPgApi(
     .slice(0, 5);
 
     try {
-      const res = await pool.query(
+      const res = await queryWithTrgmThreshold(0.25,
         `SELECT i.key, COALESCE(i.cf_key, i.key) AS display_key, i.summary, i.description,
                 s.name AS status_name, s.category AS status_category,
                 similarity(LOWER(i.summary), LOWER($2)) AS summary_sim
          FROM issues i
          LEFT JOIN statuses s ON s.id = i."statusId"
          WHERE i."spaceId" = $1
-           AND similarity(LOWER(i.summary), LOWER($2)) > 0.25
+           AND LOWER(i.summary) % LOWER($2)
          ORDER BY summary_sim DESC
          LIMIT 8`,
         [sp.id, summary]
