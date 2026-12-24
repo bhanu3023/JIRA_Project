@@ -21,7 +21,7 @@ const tokRes = await fetch(`https://login.microsoftonline.com/${tenant}/oauth2/v
 if (!tokRes.ok) { console.log(`Token request failed: HTTP ${tokRes.status}`); process.exit(1); }
 const token = (await tokRes.json()).access_token;
 const g = async (path) => {
-  const r = await fetch(`https://graph.microsoft.com/v1.0${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+  const r = await fetch(`https://graph.microsoft.com/v1.0${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ConsistencyLevel: 'eventual' } });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
 const enc = encodeURIComponent(addr);
