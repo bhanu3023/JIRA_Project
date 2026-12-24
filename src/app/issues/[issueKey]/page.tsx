@@ -25,7 +25,6 @@ import { sanitizeForDisplay } from '@/lib/kb-sanitize';
 // wrote it (the editor, inbound email, Jira import). The server cleans on
 // save too; this is the second layer.
 const TICKET_HTML = { ticket: true } as const;
-import * as XLSX from 'xlsx';
 
 // RichTextEditor's own paste/insertImage upload placeholders use
 // id="up-<random>" client-side (see insertImage / extractEmbeddedImages in
@@ -2034,7 +2033,11 @@ export default function IssueDetailPage() {
     let cancelled = false;
     fetch(previewAttach!.url)
       .then(res => { if (!res.ok) throw new Error(`Failed to load file (${res.status})`); return res.arrayBuffer(); })
-      .then(buf => {
+      // The Excel library (~400 KB) is loaded only when an Excel attachment
+      // is previewed -- it used to be imported at the top of this page, so
+      // every ticket open downloaded and parsed it.
+      .then(async buf => ({ buf, XLSX: await import('xlsx') }))
+      .then(({ buf, XLSX }) => {
         if (cancelled) return;
         const wb = XLSX.read(buf, { type: 'array' });
         const firstSheet = wb.Sheets[wb.SheetNames[0]];
