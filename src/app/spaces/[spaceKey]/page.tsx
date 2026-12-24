@@ -845,6 +845,22 @@ function SpaceDetailContent() {
         if (filters.priority) params.priority = filters.priority;
         if (filters.label)    params.labels   = filters.label;
         if (filters.created)  params.createdRange = filters.created;
+        // Updated and Due date used to be filtered only in the browser, on
+        // whichever 50/100-row page had already been fetched -- so they
+        // missed every matching ticket on other pages while the Total kept
+        // counting the unfiltered set. Sent to the server like Created.
+        if (filters.updated)  params.updatedRange = filters.updated;
+        if (filters.created && filters.updated) params.dateCombine = 'and'; // both must hold, as this bar means
+        if (filters.dueDate) {
+          const istDay = (offsetDays: number) => new Date(Date.now() + 330 * 60_000 + offsetDays * 86_400_000).toISOString().slice(0, 10);
+          const dueMap: Record<string, string> = {
+            overdue:    `between::${istDay(-1)}`,
+            this_week:  `between:${istDay(0)}:${istDay(7)}`,
+            this_month: `between:${istDay(0)}:${istDay(30)}`,
+            no_due:     'none',
+          };
+          if (dueMap[filters.dueDate]) params.dueDateRange = dueMap[filters.dueDate];
+        }
         if (filters.assignee) {
           if (filters.assignee === '__unassigned') {
             params.unassigned = 'true';
@@ -853,6 +869,10 @@ function SpaceDetailContent() {
           } else {
             params.assignee = filters.assignee;
           }
+          // This board's Assignee means the current assignee (what the column
+          // shows). Without the flag the general branch widens it to "ever
+          // worked on", and those extra rows were then dropped page by page.
+          if (params.assignee) params.assigneeStrict = 'true';
         }
         if (filters.reporter) {
           if (filters.reporter === '__current') {
@@ -1391,6 +1411,15 @@ function SpaceDetailContent() {
   const queueLabel = (activeCustomQueue?.name) || QUEUE_LABELS[queueFilter] || 'Queues';
   const isQueueView = ['all-open', 'assigned', 'unassigned', 'all-requests', 'closed', 'my-dept', 'my-queue', 'sent-watching', 'dept_all', 'dept_unassigned', 'dept_assigned', 'dept_closed'].includes(queueFilter) || queueFilter.startsWith('cq_');
 
+  // The status a row shows: its current department's own queue status
+  // (dept_statuses) when there is one, else the global status. Shared by the
+  // table's Status cell and the Status filter so the two always agree.
+  const displayStatusOf = (issue: any) => {
+    const deptStatusMap: Record<string, any> = issue?.dept_statuses || {};
+    const curDept: string = issue?.current_department || '';
+    return (curDept && deptStatusMap[curDept]) ? deptStatusMap[curDept] : getIssueStatus(issue);
+  };
+
   const filteredIssues = issues.filter((issue) => {
     // Queue filter — skip category check when user has explicitly selected a status
     if (!filters.status) {
@@ -1496,10 +1525,20 @@ function SpaceDetailContent() {
       const selected = filterVal.split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
       return selected.length === 0 || selected.includes((issueVal || '').toLowerCase());
     };
+    // Every filter below is also sent to the server (see the fetch effect),
+    // which applies it across ALL matching tickets before paginating. Re-
+    // applying a cruder copy here only ever re-filtered the one page already
+    // loaded, and dropped rows the server had matched correctly -- e.g.
+    // Status: the column (and the dropdown) use the queue's own status
+    // (dept_statuses), not the global status this used to compare against.
+    // Sent / Watching keeps the browser-side checks (its server branch
+    // doesn't take every one of these filters).
+    if (queueFilter !== 'sent-watching') return true;
     // Type filter
     if (filters.type && !matchesMulti(filters.type, issue.type || '')) return false;
-    // Status filter
-    if (filters.status && !matchesMulti(filters.status, issue.status?.name || '')) return false;
+    // Status filter -- against the status the row shows (same rule as the
+    // table's Status cell below).
+    if (filters.status && !matchesMulti(filters.status, displayStatusOf(issue)?.name || '')) return false;
     // Assignee filter — match by email (member id ≠ user id in seeded data).
     // Now multi-select (comma-separated ids), same pattern as matchesMulti above.
     if (filters.assignee) {
@@ -3684,12 +3723,8 @@ function SpaceDetailContent() {
               const t = typeIcons[issue.type] || typeIcons.task;
               const pm = getPriorityMeta(issue.priority ?? 'medium');
               // Show the status for the dept the ticket is currently in (from dept_statuses)
-              const deptStatusMap: Record<string, any> = (issue as any).dept_statuses || {};
               const ticketCurrentDept: string = (issue as any).current_department || '';
-              const deptSt = ticketCurrentDept && deptStatusMap[ticketCurrentDept]
-                ? deptStatusMap[ticketCurrentDept]
-                : null;
-              const st = deptSt || getIssueStatus(issue);
+              const st = displayStatusOf(issue);
               const isUpdating = updating === issue.key;
               const isSelected = selectedRows.has(issue.id);
 

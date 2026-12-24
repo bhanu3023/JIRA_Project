@@ -9929,6 +9929,9 @@ async function _handleJiraPgApi(
     // shape as createdRange/updatedRange above.
     const dueDateRange  = url.searchParams.get('dueDateRange');
     const resolvedRange = url.searchParams.get('resolvedRange');
+    // Opt-in: Created/Updated/Resolved all have to hold (AND) instead of the
+    // default union -- see the date blocks in both branches below.
+    const dateCombineAnd = url.searchParams.get('dateCombine') === 'and';
     // "Reopened date": tickets that moved into a Reopen/Reopened status within
     // the range, whatever their status is now -- read from the status History
     // (issue_history), since a reopened ticket usually moves on to In
@@ -10311,9 +10314,15 @@ async function _handleJiraPgApi(
     if (createdRange)  { const r = parseDateRange(createdRange);  dateOrParts.push({ createdAt:  { gte: r.from, lte: r.to } }); }
     if (updatedRange)  { const r = parseDateRange(updatedRange);  dateOrParts.push({ updatedAt:  { gte: r.from, lte: r.to } }); }
     if (resolvedRange) { const r = parseDateRange(resolvedRange); dateOrParts.push({ resolvedAt: { gte: r.from, lte: r.to } }); }
-    if (dateOrParts.length > 1) addOrGroup(dateOrParts);
+    // dateCombine=and (opt-in, the board page's filter bar): every chosen
+    // date filter must hold, which is what that page's own Created/Updated
+    // chips mean. Without the flag the union above stays as it was.
+    if (dateOrParts.length > 1 && dateCombineAnd) where.AND = [...(Array.isArray(where.AND) ? (where.AND as any[]) : []), ...dateOrParts];
+    else if (dateOrParts.length > 1) addOrGroup(dateOrParts);
     else if (dateOrParts.length === 1) Object.assign(where, dateOrParts[0]);
-    if (dueDateRange) {
+    if (dueDateRange === 'none') {
+      where.dueDate = null;
+    } else if (dueDateRange) {
       const { from, to } = parseDateRange(dueDateRange);
       where.dueDate = { gte: from, lte: to };
     }
@@ -10460,42 +10469,51 @@ async function _handleJiraPgApi(
           orderBy: [{ status: { category: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }],
           take: Math.min(candidateCount, SLA_PREFILTER_CAP),
         });
+        // Re-sort to the real "open first, newest first" order: category
+        // DESC above puts a ticket with no status row (statusId NULL) FIRST
+        // (Postgres sorts NULLs first in DESC), so years-old tickets showed
+        // above today's. See the non-prefilter branch below.
+        issues.sort((a: any, b: any) =>
+          ((a.status?.category === 'done') ? 1 : 0) - ((b.status?.category === 'done') ? 1 : 0)
+          || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          || String(b.id).localeCompare(String(a.id)));
         total = issues.length; // placeholder -- corrected after breach filtering below
       } else {
         const productGroups = wantProductCounts
           ? db.issue.groupBy({ by: ['productType', 'infraIssueType', 'type'], where: where as any, _count: { _all: true } })
               .catch((e: any) => { console.error('[product type counts failed]', e?.message || e); return null; })
           : null;
-        [total, issues] = await Promise.all([
+        // "Open first, newest first", done as two ranked slices instead of
+        // ORDER BY status.category DESC. That old ordering put every ticket
+        // with no status row (statusId NULL -- its status was deleted, the
+        // FK is ON DELETE SET NULL) AHEAD of all open tickets, because
+        // Postgres sorts NULLs first in DESC; any category spelled after
+        // 'todo' would do the same. Confirmed on Filters: Apr 2026, Dec 2025
+        // and Nov 2025 tickets listed above Dec 24, 2026 ones.
+        // Open slice = anything not 'done' (including no status at all).
+        const openWhere = { AND: [where, { OR: [{ statusId: null }, { status: { category: { not: 'done' } } }] }] };
+        const doneWhere = { AND: [where, { status: { category: 'done' } }] };
+        const pageInclude = {
+          status: true,
+          assignee: true,
+          reporter: true,
+          space: { select: { key: true, name: true } },
+        };
+        const pageOrder = [{ createdAt: 'desc' }, { id: 'desc' }];
+        const skip = (page - 1) * limit;
+        const [allCount, openCount] = await Promise.all([
           db.issue.count({ where: where as any }),
-          db.issue.findMany({
-            where: where as any,
-            include: {
-              status: true,
-              assignee: true,
-              reporter: true,
-              space: { select: { key: true, name: true } },
-              },
-            // By request: still-open tickets (any status category other than
-            // 'done') should sort ahead of resolved ones, newest-first within
-            // each group -- same fix already applied to the dept-scoped
-            // branch's raw-SQL ORDER BY (used by every department queue
-            // view); this is the plain/queueless branch (Filters with no
-            // Queue selected, and any space with no configured custom queues
-            // at all, e.g. SAT_Board after its one queue was removed).
-            // category:'desc' relies on 'done' being the alphabetically
-            // lowest real category value this app uses (confirmed against
-            // live data: done < in-progress/in_progress < todo) -- Prisma's
-            // typed orderBy can't express an explicit CASE/priority list for
-            // a related field the way the raw-SQL branch can, so this is the
-            // equivalent done-last ordering without rewriting this whole
-            // branch to raw SQL. If a new category is ever introduced that
-            // sorts before 'done' alphabetically, this would need revisiting.
-            orderBy: [{ status: { category: 'desc' } }, { createdAt: 'desc' }, { id: 'desc' }],
-            skip: (page - 1) * limit,
-            take: limit,
-          }),
+          db.issue.count({ where: openWhere as any }),
         ]);
+        total = allCount;
+        const openPart = skip < openCount
+          ? await db.issue.findMany({ where: openWhere as any, include: pageInclude, orderBy: pageOrder as any, skip, take: limit })
+          : [];
+        const remaining = limit - openPart.length;
+        const donePart = remaining > 0 && allCount > openCount
+          ? await db.issue.findMany({ where: doneWhere as any, include: pageInclude, orderBy: pageOrder as any, skip: Math.max(0, skip - openCount), take: remaining })
+          : [];
+        issues = [...openPart, ...donePart];
         const groups = productGroups ? await productGroups : null;
         if (groups) {
           productTypeCounts = bucketProductTypes(groups.map((g: any) => [g.productType, g._count._all]));
@@ -11404,15 +11422,46 @@ async function _handleJiraPgApi(
           deptExtraParams.push(routingOnlyStatusNamesForDeptExtra);
           deptParamIdx++;
         }
-        deptExtraClauses.push(
-          statusLooksLikeRoutingForDeptExtra
-            ? `(LOWER(s.name) = ANY($${statusParamIdx}::text[])
-                 OR EXISTS (
-                   SELECT 1 FROM jsonb_each(COALESCE(i.dept_statuses, '{}'::jsonb)) ds(k, v)
-                   WHERE LOWER(k) = LOWER($2) AND LOWER(v->>'name') = ANY($${statusRoutingOnlyParamIdx}::text[])
-                 ))`
-            : `LOWER(s.name) = ANY($${statusParamIdx}::text[])`
-        );
+        const globalStatusClause = statusLooksLikeRoutingForDeptExtra
+          ? `(LOWER(s.name) = ANY($${statusParamIdx}::text[])
+               OR EXISTS (
+                 SELECT 1 FROM jsonb_each(COALESCE(i.dept_statuses, '{}'::jsonb)) ds(k, v)
+                 WHERE LOWER(k) = LOWER($2) AND LOWER(v->>'name') = ANY($${statusRoutingOnlyParamIdx}::text[])
+               ))`
+          : `LOWER(s.name) = ANY($${statusParamIdx}::text[])`;
+        if (queueMembersOnlyParam) {
+          deptExtraClauses.push(globalStatusClause);
+        } else {
+          // Board views (a space's queue -> All Tickets / Unassigned /
+          // Assigned to me): the Status column shows the ticket's CURRENT
+          // department's own queue status (dept_statuses[current_department]),
+          // and the Status dropdown lists that queue's own statuses -- moving a
+          // ticket to a queue status like "In Testing" never touches the
+          // global statusId (see the comment above). Matching LOWER(s.name)
+          // alone meant picking the status the column shows found nothing,
+          // or the wrong tickets. For a ticket currently in this queue with a
+          // queue-status snapshot, match that snapshot -- it is the live
+          // status there, not a stale one from a department it left (the
+          // concern above). Everything else keeps the global-status match.
+          const snapSql = `SELECT 1 FROM jsonb_each(COALESCE(i.dept_statuses, '{}'::jsonb)) ds(k, v)
+                 WHERE LOWER(ds.k) = LOWER($2) AND jsonb_typeof(ds.v) = 'object' AND COALESCE(ds.v->>'name', '') <> ''`;
+          deptExtraClauses.push(`(CASE
+              WHEN LOWER(i.current_department) = LOWER($2) AND EXISTS (${snapSql})
+                THEN EXISTS (${snapSql} AND LOWER(ds.v->>'name') = ANY($${statusParamIdx}::text[]))
+              ELSE ${globalStatusClause}
+            END)`);
+        }
+      }
+      if (labelsParam) {
+        // Labels were only ever filtered in the general branch -- in a queue
+        // view the Label filter only narrowed whichever page the browser
+        // already had. Same "has any of" match as the general branch.
+        const labels = labelsParam.split(',').map((l) => l.trim()).filter(Boolean);
+        if (labels.length) {
+          deptExtraClauses.push(`i.labels && $${deptParamIdx}::text[]`);
+          deptExtraParams.push(labels);
+          deptParamIdx++;
+        }
       }
       if (projectManagerParam) {
         // Same "contains any selected name" match as the general branch — a ticket's
@@ -11530,10 +11579,12 @@ async function _handleJiraPgApi(
         deptExtraParams.push(from, to);
         deptParamIdx += 2;
       }
-      if (deptDateOrParts.length) deptExtraClauses.push(deptDateOrParts.length === 1 ? deptDateOrParts[0] : `(${deptDateOrParts.join(' OR ')})`);
+      if (deptDateOrParts.length) deptExtraClauses.push(deptDateOrParts.length === 1 ? deptDateOrParts[0] : `(${deptDateOrParts.join(dateCombineAnd ? ' AND ' : ' OR ')})`);
       // Due Date -- same "never actually wired into this dept-scoped branch"
       // gap as the general branch above.
-      if (dueDateRange) {
+      if (dueDateRange === 'none') {
+        deptExtraClauses.push(`i."dueDate" IS NULL`);
+      } else if (dueDateRange) {
         const { from, to } = parseDateRange(dueDateRange);
         deptExtraClauses.push(`i."dueDate" >= $${deptParamIdx} AND i."dueDate" <= $${deptParamIdx + 1}`);
         deptExtraParams.push(from, to);
