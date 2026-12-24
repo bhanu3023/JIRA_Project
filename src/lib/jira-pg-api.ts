@@ -7375,6 +7375,13 @@ async function setUpdatedSyncCheckpoint(prefix: string, yyyyMmDd: string): Promi
   );
 }
 
+// Jira timestamps look like "2026-12-24T10:15:30.123+0000" (offset without
+// a colon); normalize to "+00:00" so Date parsing is exact everywhere.
+function parseJiraTimestamp(s: string): number {
+  const norm = String(s || '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  return new Date(norm).getTime();
+}
+
 function jiraUpdatedToYyyyMmDd(jiraUpdated: string): string {
   return new Date(jiraUpdated).toISOString().slice(0, 10);
 }
@@ -7825,10 +7832,28 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
   const perProjectChangedBudget = Math.max(1, Math.floor(maxPerRun / changedCatchupTargets.length));
   for (const { prefix, jiraProject, refreshFn } of changedCatchupTargets) {
     let projectBudget = perProjectChangedBudget;
-    let checkpoint = await getUpdatedSyncCheckpoint(prefix);
-    let maxSeenUpdated = checkpoint;
+    // The checkpoint used to be a DAY ("yyyy-mm-dd") and every run re-read
+    // from one day before it. Whenever a project had more changed tickets
+    // in that window than its per-run budget (83), every run refreshed the
+    // SAME first 83 tickets and the day never advanced -- stuck for good.
+    // Confirmed for real: "[Jira Sync] Periodic -- refreshed 415 issue(s)"
+    // (5 x 83) on every 5-minute run for 24h+, i.e. ~415 Jira calls per
+    // run for nothing, while later Jira changes were never picked up.
+    // Now: the checkpoint is the exact last-seen "updated" instant, and the
+    // JQL uses a RELATIVE window ("updated >= -Nm"), which Jira evaluates
+    // against now -- so the Jira account's timezone can't shift it (that
+    // timezone doubt is why the old code needed a full day of overlap).
+    // A legacy day-only checkpoint keeps its one-day safety overlap once.
+    const UPDATED_OVERLAP_MS = 2 * 60 * 1000;
+    const storedCheckpoint = await getUpdatedSyncCheckpoint(prefix);
+    const isLegacyDayCheckpoint = storedCheckpoint.length <= 10;
+    let checkpointMs = new Date(isLegacyDayCheckpoint ? `${storedCheckpoint}T00:00:00Z` : storedCheckpoint).getTime();
+    if (!Number.isFinite(checkpointMs)) checkpointMs = Date.UTC(2020, 0, 1);
+    const floorMs = checkpointMs - (isLegacyDayCheckpoint ? 24 * 60 * 60 * 1000 : UPDATED_OVERLAP_MS);
+    const minutesBack = Math.max(1, Math.ceil((Date.now() - floorMs) / 60000));
+    let maxSeenMs = checkpointMs;
     let pageToken: string | undefined;
-    const jql = encodeURIComponent(`project = ${jiraProject} AND updated > "${getUpdatedSyncJqlFloor(checkpoint)}" ORDER BY updated ASC`);
+    const jql = encodeURIComponent(`project = ${jiraProject} AND updated >= "-${minutesBack}m" ORDER BY updated ASC, key ASC`);
     while (projectBudget > 0) {
       let url = `${creds.base}/rest/api/3/search/jql?jql=${jql}&maxResults=50&fields=updated`;
       if (pageToken) url += `&nextPageToken=${encodeURIComponent(pageToken)}`;
@@ -7848,8 +7873,8 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
           const ok = await refreshFn(ji.key);
           if (ok) refreshed.push(ji.key);
           if (ji.fields?.updated) {
-            const d = jiraUpdatedToYyyyMmDd(ji.fields.updated);
-            if (d > maxSeenUpdated) maxSeenUpdated = d;
+            const t = parseJiraTimestamp(ji.fields.updated);
+            if (Number.isFinite(t) && t > maxSeenMs) maxSeenMs = t;
           }
         } catch (e: any) {
           errors.push(`${ji.key} (changed): ${e?.message || e}`);
@@ -7857,9 +7882,18 @@ export async function runJiraIssueSync(maxPerRun: number = 5000): Promise<{ impo
         projectBudget--;
         await new Promise((r) => setTimeout(r, 250));
       }
-      if (maxSeenUpdated !== checkpoint) { checkpoint = maxSeenUpdated; await setUpdatedSyncCheckpoint(prefix, checkpoint); }
       if (data.isLast || !data.nextPageToken) break;
       pageToken = data.nextPageToken;
+    }
+    // Save progress once per project. If the whole budget was spent inside
+    // the overlap window (more than 83 tickets changed within ~2 minutes),
+    // step past it so the next run can never repeat the same batch forever.
+    let nextCheckpointMs = maxSeenMs;
+    if (projectBudget <= 0 && nextCheckpointMs - UPDATED_OVERLAP_MS <= floorMs) {
+      nextCheckpointMs = Math.max(nextCheckpointMs, checkpointMs) + UPDATED_OVERLAP_MS + 60 * 1000;
+    }
+    if (nextCheckpointMs !== checkpointMs || isLegacyDayCheckpoint) {
+      await setUpdatedSyncCheckpoint(prefix, new Date(Math.min(nextCheckpointMs, Date.now())).toISOString());
     }
   }
 
