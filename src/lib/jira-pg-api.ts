@@ -7432,8 +7432,19 @@ async function syncNewJiraComments(
   resolveAuthor: (jiraUser: any) => Promise<string | null>,
 ): Promise<number> {
   if (!Array.isArray(jiraComments) || jiraComments.length === 0) return 0;
-  const { rows } = await pool.query<{ createdAt: Date; body: string }>(
-    `SELECT "createdAt", body FROM comments WHERE "issueId" = $1`, [issueId]);
+  const { rows } = await pool.query<{ createdAt: Date; body: string; authorEmail: string | null }>(
+    `SELECT "createdAt", body, "authorEmail" FROM comments WHERE "issueId" = $1`, [issueId]);
+  // Count guard -- the one that can't be fooled by formatting or timestamps.
+  // Comments that came from Jira are stored with no author email (every
+  // Jira import path does that; comments typed in this app carry the
+  // user's email). Only when Jira has MORE comments than the app already
+  // holds from Jira is anything missing, and then only the newest ones.
+  // Confirmed needed for real: old L2B tickets (L2B-2634..2645) had their
+  // comments migrated with different timestamps/format, and the first
+  // version of this sync added a second copy of each.
+  const fromJiraLocally = rows.filter((r) => !r.authorEmail).length;
+  const missingCount = jiraComments.length - fromJiraLocally;
+  if (missingCount <= 0) return 0;
   const have = new Set(rows.map((r) => new Date(r.createdAt).getTime()));
   // Second guard: same TEXT already on the ticket. Older migrations stored
   // comments with other timestamps (or as plain text instead of HTML), so
@@ -7447,8 +7458,13 @@ async function syncNewJiraComments(
     .slice(0, 500);
   const haveText = new Set(rows.map((r) => commentText(r.body)).filter(Boolean));
   let added = 0;
-  for (const jc of jiraComments) {
-    if (!jc?.created) continue;
+  // Newest first, and never more than the missing count.
+  const newestFirst = [...jiraComments]
+    .filter((jc) => jc?.created)
+    .sort((a, b) => parseJiraTimestamp(b.created) - parseJiraTimestamp(a.created))
+    .slice(0, missingCount);
+  for (const jc of newestFirst) {
+    if (added >= missingCount) break;
     const createdAt = new Date(parseJiraTimestamp(jc.created));
     if (!Number.isFinite(createdAt.getTime()) || have.has(createdAt.getTime())) continue;
     const body = typeof jc.body === 'object' ? adfNodeToHtml(jc.body) : String(jc.body || '');
