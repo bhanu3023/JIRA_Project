@@ -1257,6 +1257,26 @@ export function startImapPoller(
       console.log(`[EmailPoller] No Graph token for ${config.imap.user}, trying IMAP...`);
     }
 
+    // A Microsoft mailbox whose own sign-in has died (Microsoft cancels a
+    // refresh token after 90 days unused -- AADSTS700082) used to be dead
+    // for good: every poll failed Graph, then IMAP, forever. Confirmed for
+    // real: presls (the Pre-Sales mailbox) hadn't been read since May. The
+    // app also has tenant-wide (app-only) Graph access, which never
+    // expires and already reads most mailboxes -- use it before giving up.
+    if (config.imap.oauthProvider === 'microsoft' && !config.imap.password) {
+      try {
+        const { getGraphAppOnlyToken } = await import('@/lib/oauth-service');
+        const appToken = await getGraphAppOnlyToken();
+        if (appToken) {
+          console.log(`[EmailPoller] Own sign-in unusable for ${config.imap.user} -- reading it with app-only access`);
+          await pollViaGraphApi(appToken, true);
+          return;
+        }
+      } catch (e: any) {
+        console.error(`[EmailPoller] App-only fallback failed for ${config.imap.user}:`, e?.message || e);
+      }
+    }
+
     const auth: Record<string, unknown> = accessToken
       ? { user: config.imap.user, accessToken }
       : { user: config.imap.user, pass: config.imap.password };

@@ -51,8 +51,9 @@ export async function POST(req: NextRequest) {
 
   let rows: any[] = [];
   await pool.query(`ALTER TABLE email_configs ADD COLUMN IF NOT EXISTS department TEXT`).catch(() => {});
+  await pool.query(`ALTER TABLE email_configs ADD COLUMN IF NOT EXISTS auth_mode TEXT DEFAULT 'password'`).catch(() => {});
   const res = await pool.query(
-    `SELECT id, space_key, address, imap_host, imap_port, smtp_host, smtp_port, password_enc, auto_reply, auto_reply_text, department FROM email_configs`
+    `SELECT id, space_key, address, imap_host, imap_port, smtp_host, smtp_port, password_enc, auto_reply, auto_reply_text, department, auth_mode FROM email_configs`
   );
   rows = res.rows;
 
@@ -116,7 +117,41 @@ export async function POST(req: NextRequest) {
     let oauthRefreshToken: string | undefined;
     let oauthProvider: string | undefined;
 
-    const stored = getOAuthTokens(row.address.toLowerCase());
+    // app_only mailboxes are read with the tenant-wide token only. This
+    // route used to ignore auth_mode and start them with whatever (possibly
+    // long-expired) per-mailbox sign-in was stored -- confirmed for real:
+    // presls set to app_only still polled with its dead May token.
+    const isAppOnly = row.auth_mode === 'app_only';
+    const stored = isAppOnly ? null : getOAuthTokens(row.address.toLowerCase());
+    if (isAppOnly) {
+      try {
+        startImapPoller({
+          imap: { host: 'outlook.office365.com', port: 993, secure: true, user: row.address, password: '', appOnly: true },
+          smtp: { host: 'smtp.office365.com', port: 587, secure: false, user: row.address, password: '', appOnly: true },
+          spaceKey: row.space_key,
+          address: row.address,
+          autoReply: row.auto_reply ?? true,
+          autoReplyText: row.auto_reply_text || 'Thank you for contacting us. We have received your request and will get back to you shortly.',
+          webhookUrl,
+        } as any, async (email) => {
+          await fetch(webhookUrl, {
+            method: 'POST',
+            headers: internalWebhookHeaders(),
+            body: JSON.stringify({
+              from: email.from, to: email.to, cc: email.cc,
+              subject: email.subject, body: email.body,
+              messageId: email.messageId, inReplyTo: email.inReplyTo,
+              references: email.references, attachments: email.attachments,
+              conversationId: email.conversationId,
+            }),
+          }).catch(() => {});
+        });
+        results.push({ address: row.address, status: 'started (app-only)' });
+      } catch (e: any) {
+        results.push({ address: row.address, status: `failed: ${e?.message || e}` });
+      }
+      continue;
+    }
     if (stored) {
       try {
         oauthAccessToken = await getValidAccessToken(row.address.toLowerCase()) ?? stored.accessToken;
