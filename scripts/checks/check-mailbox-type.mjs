@@ -41,7 +41,19 @@ if (u.status === 200) {
     console.log(`  App can read its Inbox: NO (HTTP ${inbox.status}: ${inbox.body?.error?.code || ''})`);
   }
 } else {
-  console.log(`MAILBOX: no (HTTP ${u.status})`);
+  console.log(`MAILBOX details: not visible (HTTP ${u.status}) -- trying to read its mail directly...`);
+  // The app may be allowed to read mail (Mail.Read) without being allowed to
+  // look up users/groups (User.Read.All / Group.Read.All). Reading works for
+  // a real or shared mailbox; a distribution list has no mailbox -> 404.
+  const inbox = await g(`/users/${enc}/mailFolders/Inbox/messages?$top=10&$orderby=receivedDateTime desc&$select=subject,receivedDateTime`);
+  if (inbox.status === 200) {
+    console.log(`  App can read its Inbox: YES -- it is a mailbox (shared or user). Latest messages:`);
+    for (const m of inbox.body.value || []) console.log(`    ${m.receivedDateTime}  ${String(m.subject || '').slice(0, 70)}`);
+    if (!(inbox.body.value || []).length) console.log('    (Inbox is empty)');
+  } else {
+    console.log(`  App can read its Inbox: NO (HTTP ${inbox.status}: ${inbox.body?.error?.code || ''})`);
+    if (inbox.status === 404) console.log('  -> No mailbox at this address: it is most likely a distribution list.');
+  }
 }
 
 // 2. A group / distribution list?
